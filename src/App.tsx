@@ -22,6 +22,7 @@ export default function App() {
   const [panelVisible, setPanelVisible] = useState<boolean>(true);
   const [hintVisible, setHintVisible] = useState<boolean>(true);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
   const hideTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -46,6 +47,57 @@ export default function App() {
       }
     };
   }, []);
+
+  // Track Fullscreen API state (standard + webkit vendor events)
+  useEffect(() => {
+    const syncFullscreen = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    syncFullscreen();
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen as EventListener);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen as EventListener);
+    };
+  }, []);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+
+    const currentFs = document.fullscreenElement || doc.webkitFullscreenElement;
+    if (currentFs) {
+      try {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        }
+      } catch {
+        showToast('全画面を終了できませんでした');
+      }
+      return;
+    }
+
+    const requestFn = root.requestFullscreen || root.webkitRequestFullscreen;
+    if (!requestFn) {
+      showToast('共有 → ホーム画面に追加で全画面起動できます');
+      return;
+    }
+
+    try {
+      await requestFn.call(root);
+    } catch {
+      showToast('共有 → ホーム画面に追加で全画面起動できます');
+    }
+  }, [showToast]);
 
   // Persist current settings safely (debounced)
   useEffect(() => {
@@ -132,6 +184,7 @@ export default function App() {
           'offsetY' in patch ||
           'guideOffsetX' in patch ||
           'guideOffsetY' in patch ||
+          'cameraZoom' in patch ||
           'isPlaying' in patch)
       )
     ) {
@@ -155,6 +208,14 @@ export default function App() {
     }));
   }, []);
 
+  const handleZoomChange = useCallback((zoom: number) => {
+    const clamped = Math.max(0.5, Math.min(2.5, Math.round(zoom * 100) / 100));
+    setConfig((prev) => ({
+      ...prev,
+      cameraZoom: clamped,
+    }));
+  }, []);
+
   const handleResetPosition = useCallback(() => {
     setConfig((prev) => ({
       ...prev,
@@ -163,6 +224,7 @@ export default function App() {
       guideOffsetX: 0,
       guideOffsetY: 0,
       angleDeg: 0,
+      cameraZoom: 1.0,
     }));
   }, []);
 
@@ -181,13 +243,15 @@ export default function App() {
         sanitizeConfig({
           ...DEFAULT_CONFIG,
           ...found.config,
-          // Keep user's placed model-car coordinates so car stays aligned on screen
+          // Keep user's placed model-car coordinates, scale, and zoom so framing stays aligned
           offsetX: prev.offsetX,
           offsetY: prev.offsetY,
           guideOffsetX: prev.guideOffsetX,
           guideOffsetY: prev.guideOffsetY,
+          guideScale: prev.guideScale,
           guideLength: prev.guideLength,
           guideWidth: prev.guideWidth,
+          cameraZoom: prev.cameraZoom,
           isPlaying: true,
         })
       );
@@ -250,6 +314,7 @@ export default function App() {
         config={config}
         onDragOffset={handleDragOffset}
         onDragGuideOffset={handleDragGuideOffset}
+        onZoomChange={handleZoomChange}
         onDoubleTap={handleTogglePanel}
         onPointerActivity={revealPanel}
       />
@@ -283,7 +348,7 @@ export default function App() {
           hintVisible ? 'opacity-100' : 'opacity-0'
         }`}
       >
-        ガイド枠ドラッグで車位置移動 · 背景ドラッグで道路移動 · ダブルタップで設定開閉
+        ガイド枠ドラッグで車位置移動 · 背景ドラッグで道路移動 · ホイール／ピンチでズーム · ダブルタップで設定開閉
       </div>
 
       <SettingsPanel
@@ -292,6 +357,8 @@ export default function App() {
         activePresetId={activePresetId}
         history={history}
         wakeLockActive={wakeLock.active}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={handleToggleFullscreen}
         onUpdate={handleUpdate}
         onResetPosition={handleResetPosition}
         onResetDefaults={handleResetDefaults}

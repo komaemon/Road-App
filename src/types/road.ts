@@ -1,22 +1,26 @@
-export const APP_VERSION = 'v1.1';
+export const APP_VERSION = 'v1.4';
 export const MAX_HISTORY = 5;
 
 export type CenterLineType = 'solid' | 'dashed' | 'double_yellow' | 'none';
 export type ShoulderStyle = 'none' | 'curb' | 'guardrail' | 'both';
 export type VergeTheme = 'asphalt_shoulder' | 'grass_gravel' | 'mountain' | 'sidewalk';
+export type PuddleTone = 'sky' | 'overcast' | 'streetlight';
+export type WeatherMode = 'none' | 'rain' | 'snow' | 'sleet';
 
 export interface RoadConfig {
   // Drive & Orientation
   speed: number; // px/sec equivalent display speed (0 - 1600, or negative? keep 0..1600 with pause toggle; actually allow 0..1800)
   angleDeg: number; // -180 .. +180, 0 = Left
-  offsetX: number; // screen px offset from center
-  offsetY: number; // screen px offset from center
+  offsetX: number; // world px offset from center
+  offsetY: number; // world px offset from center
+  cameraZoom: number; // 0.5 .. 2.5 whole-camera zoom multiplier
   isPlaying: boolean;
 
   // Vehicle Guide
   showGuide: boolean;
   guideOffsetX: number; // screen px offset from center (independent of road)
   guideOffsetY: number; // screen px offset from center (independent of road)
+  guideScale: number; // 0.5 .. 2.5 uniform guide scale multiplier
   guideLength: number; // px
   guideWidth: number; // px
   guideColor: string;
@@ -39,7 +43,9 @@ export interface RoadConfig {
   laneDividerColor: string;
   showCrosswalk: boolean;
   crosswalkInterval: number; // px
-  crosswalkWidth: number; // px
+  crosswalkWidth: number; // px (length of each zebra bar along travel axis)
+  crosswalkBarWidth: number; // px (thickness of each zebra bar, 8..60)
+  crosswalkBarGap: number; // px (spacing between zebra bars, 6..60)
 
   // Asphalt Surface Texture
   asphaltRoughness: number; // 0 .. 1
@@ -52,15 +58,31 @@ export interface RoadConfig {
   jointOpacity: number; // 0 .. 1
   wetness: number; // 0 .. 1
 
+  // Puddles (seamless scrolling water film + reflection)
+  puddleAmount: number; // 0 .. 1
+  puddleSpread: number; // 0 .. 1 (edge softness & lobe spread)
+  puddleReflection: number; // 0 .. 1 (ambient sky / highlight reflection strength)
+  puddleTone: PuddleTone;
+
   // Weathering
   tireTrackIntensity: number; // 0 .. 1
   oilStainIntensity: number; // 0 .. 1
   debrisIntensity: number; // 0 .. 1
-  markingWear: number; // 0 .. 1 (subtle micro paint chipping)
+  markingWear: number; // 0 .. 1 (progressive paint chipping / heavy abrasion at 1.0)
 
   // Motion & Atmosphere
   motionStreaksIntensity: number; // 0 .. 1
   vignetteIntensity: number; // 0 .. 1
+
+  // Lighting / Sunlight
+  sunIntensity: number; // 0 .. 2
+  sunColor: string; // #rrggbb
+  sunAngleDeg: number; // -180 .. +180 (azimuth, 0 = Left)
+
+  // Weather Effects
+  weatherMode: WeatherMode;
+  rainAmount: number; // 0 .. 1
+  snowAmount: number; // 0 .. 1
 }
 
 export interface RoadPreset {
@@ -84,11 +106,13 @@ export const DEFAULT_CONFIG: RoadConfig = {
   angleDeg: 0,
   offsetX: 0,
   offsetY: 0,
+  cameraZoom: 1.0,
   isPlaying: true,
 
   showGuide: true,
   guideOffsetX: 0,
   guideOffsetY: 0,
+  guideScale: 1.0,
   guideLength: 260,
   guideWidth: 118,
   guideColor: '#eab308',
@@ -111,6 +135,8 @@ export const DEFAULT_CONFIG: RoadConfig = {
   showCrosswalk: false,
   crosswalkInterval: 1800,
   crosswalkWidth: 190,
+  crosswalkBarWidth: 20,
+  crosswalkBarGap: 22,
 
   asphaltRoughness: 0.62,
   asphaltMottle: 0.42,
@@ -122,6 +148,11 @@ export const DEFAULT_CONFIG: RoadConfig = {
   jointOpacity: 0.36,
   wetness: 0.08,
 
+  puddleAmount: 0.0,
+  puddleSpread: 0.55,
+  puddleReflection: 0.62,
+  puddleTone: 'overcast',
+
   tireTrackIntensity: 0.42,
   oilStainIntensity: 0.18,
   debrisIntensity: 0.28,
@@ -129,6 +160,14 @@ export const DEFAULT_CONFIG: RoadConfig = {
 
   motionStreaksIntensity: 0.35,
   vignetteIntensity: 0.28,
+
+  sunIntensity: 1.0,
+  sunColor: '#fff8eb',
+  sunAngleDeg: -45,
+
+  weatherMode: 'none',
+  rainAmount: 0.0,
+  snowAmount: 0.0,
 };
 
 export const PRESETS: RoadPreset[] = [
@@ -246,12 +285,22 @@ export const PRESETS: RoadPreset[] = [
       jointInterval: 400,
       jointOpacity: 0.28,
       wetness: 0.78,
+      puddleAmount: 0.44,
+      puddleSpread: 0.56,
+      puddleReflection: 0.64,
+      puddleTone: 'overcast',
       tireTrackIntensity: 0.62,
       oilStainIntensity: 0.3,
       debrisIntensity: 0.76,
-      markingWear: 0.42,
+      markingWear: 0.46,
       motionStreaksIntensity: 0.3,
       vignetteIntensity: 0.42,
+      sunIntensity: 0.72,
+      sunColor: '#cbd5e1',
+      sunAngleDeg: -60,
+      weatherMode: 'rain',
+      rainAmount: 0.45,
+      snowAmount: 0.0,
     },
   },
   {
@@ -290,12 +339,22 @@ export const PRESETS: RoadPreset[] = [
       jointInterval: 620,
       jointOpacity: 0.26,
       wetness: 0.9,
+      puddleAmount: 0.68,
+      puddleSpread: 0.68,
+      puddleReflection: 0.84,
+      puddleTone: 'streetlight',
       tireTrackIntensity: 0.56,
       oilStainIntensity: 0.42,
       debrisIntensity: 0.22,
       markingWear: 0.26,
       motionStreaksIntensity: 0.24,
       vignetteIntensity: 0.36,
+      sunIntensity: 0.85,
+      sunColor: '#f5c16c',
+      sunAngleDeg: 135,
+      weatherMode: 'none',
+      rainAmount: 0.0,
+      snowAmount: 0.0,
     },
   },
   {
@@ -390,6 +449,18 @@ export function sanitizeConfig(raw: unknown): RoadConfig {
       ? vergeRaw
       : d.vergeTheme;
 
+  const puddleToneRaw = src.puddleTone;
+  const puddleTone: PuddleTone =
+    puddleToneRaw === 'sky' || puddleToneRaw === 'overcast' || puddleToneRaw === 'streetlight'
+      ? puddleToneRaw
+      : d.puddleTone;
+
+  const weatherRaw = src.weatherMode;
+  const weatherMode: WeatherMode =
+    weatherRaw === 'none' || weatherRaw === 'rain' || weatherRaw === 'snow' || weatherRaw === 'sleet'
+      ? weatherRaw
+      : d.weatherMode;
+
   const dashLength = asNum(src.dashLength, d.dashLength, 20, 400);
   const dashPitch = Math.max(dashLength + 24, asNum(src.dashPitch, d.dashPitch, 60, 800));
 
@@ -398,11 +469,13 @@ export function sanitizeConfig(raw: unknown): RoadConfig {
     angleDeg: asNum(src.angleDeg, d.angleDeg, -180, 180),
     offsetX: asNum(src.offsetX, d.offsetX, -1000, 1000),
     offsetY: asNum(src.offsetY, d.offsetY, -1000, 1000),
+    cameraZoom: asNum(src.cameraZoom, d.cameraZoom, 0.5, 2.5),
     isPlaying: asBool(src.isPlaying, d.isPlaying),
 
     showGuide: asBool(src.showGuide, d.showGuide),
     guideOffsetX: asNum(src.guideOffsetX, d.guideOffsetX, -1000, 1000),
     guideOffsetY: asNum(src.guideOffsetY, d.guideOffsetY, -1000, 1000),
+    guideScale: asNum(src.guideScale, d.guideScale, 0.5, 2.5),
     guideLength: asNum(src.guideLength, d.guideLength, 80, 800),
     guideWidth: asNum(src.guideWidth, d.guideWidth, 40, 400),
     guideColor: asColor(src.guideColor, d.guideColor),
@@ -425,6 +498,8 @@ export function sanitizeConfig(raw: unknown): RoadConfig {
     showCrosswalk: asBool(src.showCrosswalk, d.showCrosswalk),
     crosswalkInterval: asNum(src.crosswalkInterval, d.crosswalkInterval, 500, 4000),
     crosswalkWidth: asNum(src.crosswalkWidth, d.crosswalkWidth, 80, 400),
+    crosswalkBarWidth: asNum(src.crosswalkBarWidth, d.crosswalkBarWidth, 8, 60),
+    crosswalkBarGap: asNum(src.crosswalkBarGap, d.crosswalkBarGap, 6, 60),
 
     asphaltRoughness: asNum(src.asphaltRoughness, d.asphaltRoughness, 0, 1),
     asphaltMottle: asNum(src.asphaltMottle, d.asphaltMottle, 0, 1),
@@ -436,6 +511,11 @@ export function sanitizeConfig(raw: unknown): RoadConfig {
     jointOpacity: asNum(src.jointOpacity, d.jointOpacity, 0, 1),
     wetness: asNum(src.wetness, d.wetness, 0, 1),
 
+    puddleAmount: asNum(src.puddleAmount, d.puddleAmount, 0, 1),
+    puddleSpread: asNum(src.puddleSpread, d.puddleSpread, 0, 1),
+    puddleReflection: asNum(src.puddleReflection, d.puddleReflection, 0, 1),
+    puddleTone,
+
     tireTrackIntensity: asNum(src.tireTrackIntensity, d.tireTrackIntensity, 0, 1),
     oilStainIntensity: asNum(src.oilStainIntensity, d.oilStainIntensity, 0, 1),
     debrisIntensity: asNum(src.debrisIntensity, d.debrisIntensity, 0, 1),
@@ -443,5 +523,13 @@ export function sanitizeConfig(raw: unknown): RoadConfig {
 
     motionStreaksIntensity: asNum(src.motionStreaksIntensity, d.motionStreaksIntensity, 0, 1),
     vignetteIntensity: asNum(src.vignetteIntensity, d.vignetteIntensity, 0, 1),
+
+    sunIntensity: asNum(src.sunIntensity, d.sunIntensity, 0, 2),
+    sunColor: asColor(src.sunColor, d.sunColor),
+    sunAngleDeg: asNum(src.sunAngleDeg, d.sunAngleDeg, -180, 180),
+
+    weatherMode,
+    rainAmount: asNum(src.rainAmount, d.rainAmount, 0, 1),
+    snowAmount: asNum(src.snowAmount, d.snowAmount, 0, 1),
   };
 }

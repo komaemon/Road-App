@@ -1,4 +1,4 @@
-import { RoadConfig, VergeTheme } from '../types/road';
+import { PuddleTone, RoadConfig, VergeTheme } from '../types/road';
 
 /**
  * Deterministic PRNG (Mulberry32) so procedural textures remain crisp and stable across redraws.
@@ -54,6 +54,71 @@ interface StreakParticle {
   speedMul: number;
 }
 
+interface RainRipple {
+  worldX: number; // road-local X relative to active span
+  yNorm: number; // -0.96 .. +0.96 across roadWidth
+  age: number;
+  life: number;
+  maxR: number;
+  splashSeed: number;
+  ringCount: 1 | 2;
+}
+
+interface RainStreak {
+  x: number; // -1 .. +1 normalized over camera view span
+  y: number; // -1 .. +1 normalized over camera view span
+  len: number;
+  width: number;
+  speedMul: number;
+  alpha: number;
+}
+
+interface SnowFlake {
+  x: number; // -1 .. +1 normalized over camera view span
+  y: number; // -1 .. +1 normalized over camera view span
+  radius: number;
+  depth: number; // 0.55 .. 1.35 parallax factor
+  driftAmp: number;
+  driftFreq: number;
+  phase: number;
+  alpha: number;
+}
+
+interface RgbColor {
+  r: number;
+  g: number;
+  b: number;
+}
+
+function parseHexRgb(hex: string): RgbColor {
+  const clean = hex.replace('#', '').trim();
+  if (clean.length === 6) {
+    const n = parseInt(clean, 16);
+    if (Number.isFinite(n)) {
+      return {
+        r: (n >> 16) & 255,
+        g: (n >> 8) & 255,
+        b: n & 255,
+      };
+    }
+  }
+  return { r: 255, g: 248, b: 235 };
+}
+
+function mixRgb(a: RgbColor, b: RgbColor, t: number): RgbColor {
+  const c = Math.max(0, Math.min(1, t));
+  return {
+    r: Math.round(a.r + (b.r - a.r) * c),
+    g: Math.round(a.g + (b.g - a.g) * c),
+    b: Math.round(a.b + (b.b - a.b) * c),
+  };
+}
+
+const WHITE_RGB: RgbColor = { r: 245, g: 248, b: 255 };
+const RIPPLE_POOL_SIZE = 96;
+const RAIN_STREAK_POOL_SIZE = 140;
+const SNOW_POOL_SIZE = 160;
+
 interface CachedTextures {
   asphaltKey: string;
   asphaltCanvas: HTMLCanvasElement;
@@ -71,6 +136,10 @@ interface CachedTextures {
 
   wearKey: string;
   wearCanvas: HTMLCanvasElement;
+
+  puddleKey: string;
+  puddleDarkCanvas: HTMLCanvasElement;
+  puddleReflectCanvas: HTMLCanvasElement;
 }
 
 const ASPHALT_SIZE = 512;
@@ -80,7 +149,12 @@ const VERGE_W = 512;
 const VERGE_H = 256;
 const DEBRIS_W = 1024;
 const DEBRIS_H = 256;
-const WEAR_SIZE = 256;
+const WEAR_W = 512;
+const WEAR_H = 256;
+const PUDDLE_GEN_W = 384;
+const PUDDLE_GEN_H = 192;
+const PUDDLE_DRAW_W = 1024;
+const PUDDLE_DRAW_H = 512;
 
 function makeCanvas(w: number, h: number): HTMLCanvasElement {
   const c = document.createElement('canvas');
@@ -490,41 +564,217 @@ function buildDebrisTile(theme: VergeTheme): HTMLCanvasElement {
   return canvas;
 }
 
-function buildWearMask(wear: number, asphaltLum: number): HTMLCanvasElement {
-  const canvas = makeCanvas(WEAR_SIZE, WEAR_SIZE);
+function buildWearMask(wear: number): HTMLCanvasElement {
+  const canvas = makeCanvas(WEAR_W, WEAR_H);
   const ctx = canvas.getContext('2d')!;
   if (wear <= 0.01) return canvas;
+
+  const img = ctx.createImageData(WEAR_W, WEAR_H);
+  const data = img.data;
   const rng = mulberry32(31415);
-  const count = Math.round(wear * 1600);
-  for (let i = 0; i < count; i++) {
-    const x = rng() * WEAR_SIZE;
-    const y = rng() * WEAR_SIZE;
-    const w = 1 + rng() * 3.5;
-    const h = 1 + rng() * 2.2;
-    const alpha = (0.15 + rng() * 0.48) * wear;
-    const l = Math.max(10, Math.min(110, asphaltLum + Math.round((rng() - 0.5) * 18)));
-    ctx.fillStyle = `rgba(${l},${l + 1},${l + 3},${alpha.toFixed(3)})`;
-    ctx.fillRect(x, y, w, h);
+  const nMacro = createPeriodicNoise(10, 611);
+  const nMid = createPeriodicNoise(28, 722);
+  const nFine = createPeriodicNoise(72, 833);
+  const nStreak = createPeriodicNoise(8, 944);
+
+  // Progressive wear curve: mild chipping at low values, heavily abraded ghostly remnants (~82-96% erased) at 1.0
+  const w = Math.max(0, Math.min(1, wear));
+  const wCurved = Math.pow(w, 0.9);
+  const cutoff = 1.0 - wCurved * 0.84; // ~1.0 at 0, ~0.16 at 1.0
+  const edgeSoft = 0.07 + w * 0.12;
+  const baseFloorErase = Math.pow(w, 2.1) * 0.78; // strong uniform fade near 1.0 while keeping faint ghosts
+
+  for (let y = 0; y < WEAR_H; y++) {
+    const v = y / WEAR_H;
+    // Longitudinal wheel-scrubbing streak bias
+    for (let x = 0; x < WEAR_W; x++) {
+      const u = x / WEAR_W;
+      const macro = nMacro(u, v);
+      const mid = nMid(u, v);
+      const fine = nFine(u, v);
+      const streak = nStreak(u * 0.5, v * 3.0);
+      const grain = rng();
+
+      // Combined abrasion field (higher = more likely to chip/erase paint)
+      const noiseVal =
+        macro * 0.34 +
+        mid * 0.24 +
+        streak * 0.18 +
+        fine * 0.14 +
+        grain * 0.10;
+
+      // Soft threshold mapping around cutoff
+      let erase = (noiseVal - (cutoff - edgeSoft)) / (edgeSoft * 2);
+      erase = Math.max(0, Math.min(1, erase));
+      // Smoothstep for natural worn paint edges
+      erase = erase * erase * (3 - 2 * erase);
+
+      // Extra hard aggregate pinholes even at lower wear values
+      if (grain > 0.982 - w * 0.38) {
+        erase = Math.max(erase, 0.68 + w * 0.32);
+      }
+
+      // Combine patchy chipping with overall uniform fade near wear = 1.0
+      const finalErase = Math.min(1, Math.max(erase, baseFloorErase));
+      // Cap at ~246/255 so faint ghost remnants remain realistically detectable at 1.0
+      const alpha = Math.round(finalErase * (0.96 * (0.35 + 0.65 * wCurved)) * 255);
+      const idx = (y * WEAR_W + x) * 4;
+      data[idx] = 0;
+      data[idx + 1] = 0;
+      data[idx + 2] = 0;
+      data[idx + 3] = Math.min(246, alpha);
+    }
   }
+  ctx.putImageData(img, 0, 0);
   return canvas;
+}
+
+function buildPuddleTiles(
+  amount: number,
+  spread: number,
+  reflection: number,
+  tone: PuddleTone
+): { darkCanvas: HTMLCanvasElement; reflectCanvas: HTMLCanvasElement } {
+  const darkCanvas = makeCanvas(PUDDLE_GEN_W, PUDDLE_GEN_H);
+  const reflectCanvas = makeCanvas(PUDDLE_GEN_W, PUDDLE_GEN_H);
+  if (amount <= 0.01) return { darkCanvas, reflectCanvas };
+
+  const darkCtx = darkCanvas.getContext('2d')!;
+  const refCtx = reflectCanvas.getContext('2d')!;
+  const darkImg = darkCtx.createImageData(PUDDLE_GEN_W, PUDDLE_GEN_H);
+  const refImg = refCtx.createImageData(PUDDLE_GEN_W, PUDDLE_GEN_H);
+  const dData = darkImg.data;
+  const rData = refImg.data;
+
+  // Periodic multi-octave fBM for organic puddle silhouettes (zero hard seams)
+  const n1 = createPeriodicNoise(4, 1201);
+  const n2 = createPeriodicNoise(9, 2302);
+  const n3 = createPeriodicNoise(19, 3403);
+  const nRef = createPeriodicNoise(6, 4504);
+  const nCloud = createPeriodicNoise(12, 5605);
+
+  // Threshold drops as puddleAmount grows -> more & larger connected puddles
+  const threshold = 0.78 - amount * 0.44 - spread * 0.08;
+  const softness = 0.035 + spread * 0.14;
+  const rimWidth = 0.045 + spread * 0.06;
+
+  // Tone palettes (ambient sky/cloud/streetlight reflections)
+  let baseR = 138;
+  let baseG = 146;
+  let baseB = 158;
+  let hiR = 212;
+  let hiG = 220;
+  let hiB = 232;
+  if (tone === 'sky') {
+    baseR = 92;
+    baseG = 128;
+    baseB = 166;
+    hiR = 176;
+    hiG = 210;
+    hiB = 242;
+  } else if (tone === 'streetlight') {
+    baseR = 72;
+    baseG = 82;
+    baseB = 102;
+    hiR = 234;
+    hiG = 178;
+    hiB = 96;
+  }
+
+  for (let y = 0; y < PUDDLE_GEN_H; y++) {
+    const v = y / PUDDLE_GEN_H;
+    // Slight stretch along X so puddles settle naturally in road wheel ruts
+    for (let x = 0; x < PUDDLE_GEN_W; x++) {
+      const u = x / PUDDLE_GEN_W;
+      const fbm = n1(u, v) * 0.56 + n2(u, v) * 0.30 + n3(u, v) * 0.14;
+      const dist = fbm - threshold;
+      const idx = (y * PUDDLE_GEN_W + x) * 4;
+
+      if (dist <= -rimWidth) continue;
+
+      // Smooth interior puddle mask (0 outside, 1 deep inside)
+      let inner = dist / softness;
+      inner = Math.max(0, Math.min(1, inner));
+      inner = inner * inner * (3 - 2 * inner);
+
+      // Subtle capillary dampened dark collar immediately outside the puddle edge
+      let rim = 0;
+      if (dist < softness * 0.65) {
+        const rd = 1 - Math.abs(dist + rimWidth * 0.2) / (rimWidth + softness * 0.65);
+        rim = Math.max(0, Math.min(1, rd)) * 0.42;
+      }
+
+      // Darken & flatten coarse dry asphalt grain beneath the water surface
+      const darkAlpha = Math.min(0.76, inner * (0.48 + amount * 0.24) + rim * 0.55);
+      dData[idx] = 8;
+      dData[idx + 1] = 10;
+      dData[idx + 2] = 14;
+      dData[idx + 3] = Math.round(darkAlpha * 255);
+
+      if (inner > 0.01 && reflection > 0.01) {
+        // Blurred ambient sky / cloud / streetlight reflection pattern
+        const rLow = nRef(u * 1.0, v * 1.5);
+        const rHi = nCloud(u * 1.5, v * 0.8);
+        let sheen = rLow * 0.62 + rHi * 0.38;
+        // Soft diffused directional reflection band across puddles
+        const band = 0.5 + 0.5 * Math.sin((u * 2 + v * 0.8) * Math.PI * 2);
+        const mix =
+          tone === 'streetlight'
+            ? Math.pow(Math.max(0, sheen * 0.7 + band * 0.3), 1.65)
+            : Math.pow(Math.max(0, sheen * 0.75 + band * 0.25), 1.25);
+
+        const cr = Math.round(baseR + (hiR - baseR) * mix);
+        const cg = Math.round(baseG + (hiG - baseG) * mix);
+        const cb = Math.round(baseB + (hiB - baseB) * mix);
+
+        // Edge meniscus catches slightly brighter grazing highlight
+        const edgeGlow = inner * (1 - inner) * 0.55;
+        const refAlpha = Math.min(
+          0.78,
+          (inner * (0.18 + mix * 0.52) + edgeGlow * 0.4) * reflection * (0.55 + amount * 0.45)
+        );
+
+        rData[idx] = cr;
+        rData[idx + 1] = cg;
+        rData[idx + 2] = cb;
+        rData[idx + 3] = Math.round(refAlpha * 255);
+      }
+    }
+  }
+
+  darkCtx.putImageData(darkImg, 0, 0);
+  refCtx.putImageData(refImg, 0, 0);
+  return { darkCanvas, reflectCanvas };
 }
 
 export class RoadRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  private markingsCanvas: HTMLCanvasElement;
+  private markingsCtx: CanvasRenderingContext2D;
   private width = 0;
   private height = 0;
   private dpr = 1;
   private scrollPos = 0;
   private streakTime = 0;
+  private weatherTime = 0;
   private cache: CachedTextures;
   private streaks: StreakParticle[];
+  private ripples: RainRipple[];
+  private rainStreaks: RainStreak[];
+  private snowFlakes: SnowFlake[];
+  private weatherRng: () => number;
+  private lastSunHex = '';
+  private lastSunRgb: RgbColor = { r: 255, g: 248, b: 235 };
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Canvas 2D context unavailable');
     this.ctx = ctx;
+
+    this.markingsCanvas = makeCanvas(1, 1);
+    this.markingsCtx = this.markingsCanvas.getContext('2d')!;
 
     this.cache = {
       asphaltKey: '',
@@ -538,7 +788,10 @@ export class RoadRenderer {
       debrisKey: '',
       debrisCanvas: makeCanvas(DEBRIS_W, DEBRIS_H),
       wearKey: '',
-      wearCanvas: makeCanvas(WEAR_SIZE, WEAR_SIZE),
+      wearCanvas: makeCanvas(WEAR_W, WEAR_H),
+      puddleKey: '',
+      puddleDarkCanvas: makeCanvas(PUDDLE_GEN_W, PUDDLE_GEN_H),
+      puddleReflectCanvas: makeCanvas(PUDDLE_GEN_W, PUDDLE_GEN_H),
     };
 
     const rng = mulberry32(7719);
@@ -556,6 +809,43 @@ export class RoadRenderer {
       };
     });
 
+    this.weatherRng = mulberry32(90421);
+    this.ripples = Array.from({ length: RIPPLE_POOL_SIZE }, () => {
+      const life = 0.45 + this.weatherRng() * 0.55;
+      return {
+        worldX: (this.weatherRng() * 2 - 1) * 1400,
+        yNorm: (this.weatherRng() * 2 - 1) * 0.96,
+        age: this.weatherRng() * life,
+        life,
+        maxR: 12 + this.weatherRng() * 24,
+        splashSeed: this.weatherRng() * 100,
+        ringCount: this.weatherRng() > 0.38 ? 2 : 1,
+      };
+    });
+
+    this.rainStreaks = Array.from({ length: RAIN_STREAK_POOL_SIZE }, () => ({
+      x: this.weatherRng() * 2 - 1,
+      y: this.weatherRng() * 2 - 1,
+      len: 16 + this.weatherRng() * 28,
+      width: 0.75 + this.weatherRng() * 0.85,
+      speedMul: 0.85 + this.weatherRng() * 0.55,
+      alpha: 0.22 + this.weatherRng() * 0.34,
+    }));
+
+    this.snowFlakes = Array.from({ length: SNOW_POOL_SIZE }, () => {
+      const depth = 0.55 + this.weatherRng() * 0.85;
+      return {
+        x: this.weatherRng() * 2 - 1,
+        y: this.weatherRng() * 2 - 1,
+        radius: 1.1 + this.weatherRng() * 2.7,
+        depth,
+        driftAmp: 0.02 + this.weatherRng() * 0.055,
+        driftFreq: 0.8 + this.weatherRng() * 1.4,
+        phase: this.weatherRng() * Math.PI * 2,
+        alpha: 0.42 + this.weatherRng() * 0.48,
+      };
+    });
+
     this.resize();
   }
 
@@ -564,10 +854,14 @@ export class RoadRenderer {
     this.dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     this.width = Math.max(1, Math.floor(window.innerWidth));
     this.height = Math.max(1, Math.floor(window.innerHeight));
-    this.canvas.width = Math.floor(this.width * this.dpr);
-    this.canvas.height = Math.floor(this.height * this.dpr);
+    const pw = Math.floor(this.width * this.dpr);
+    const ph = Math.floor(this.height * this.dpr);
+    this.canvas.width = pw;
+    this.canvas.height = ph;
     this.canvas.style.width = `${this.width}px`;
     this.canvas.style.height = `${this.height}px`;
+    this.markingsCanvas.width = pw;
+    this.markingsCanvas.height = ph;
   }
 
   private ensureTextures(cfg: RoadConfig): void {
@@ -601,22 +895,109 @@ export class RoadRenderer {
       this.cache.debrisKey = cfg.vergeTheme;
     }
 
-    const wearKey = `${cfg.markingWear.toFixed(2)}|${this.cache.asphaltBaseLum}`;
+    const wearKey = `${cfg.markingWear.toFixed(2)}`;
     if (this.cache.wearKey !== wearKey) {
-      this.cache.wearCanvas = buildWearMask(cfg.markingWear, this.cache.asphaltBaseLum);
+      this.cache.wearCanvas = buildWearMask(cfg.markingWear);
       this.cache.wearKey = wearKey;
     }
+
+    const puddleKey = `${cfg.puddleAmount.toFixed(2)}|${cfg.puddleSpread.toFixed(2)}|${cfg.puddleReflection.toFixed(2)}|${cfg.puddleTone}`;
+    if (this.cache.puddleKey !== puddleKey) {
+      const built = buildPuddleTiles(
+        cfg.puddleAmount,
+        cfg.puddleSpread,
+        cfg.puddleReflection,
+        cfg.puddleTone
+      );
+      this.cache.puddleDarkCanvas = built.darkCanvas;
+      this.cache.puddleReflectCanvas = built.reflectCanvas;
+      this.cache.puddleKey = puddleKey;
+    }
+  }
+
+  private getSunRgb(hex: string): RgbColor {
+    if (hex !== this.lastSunHex) {
+      this.lastSunHex = hex;
+      this.lastSunRgb = parseHexRgb(hex);
+    }
+    return this.lastSunRgb;
   }
 
   public advance(dt: number, cfg: RoadConfig): void {
     const safeDt = Math.min(Math.max(dt, 0), 0.05);
-    if (cfg.isPlaying && cfg.speed > 0) {
+    if (!cfg.isPlaying) return;
+
+    const travelSpeed = Math.max(0, cfg.speed);
+    if (travelSpeed > 0) {
       // Positive scroll moves road toward local +X so car facing local -X (0 deg = LEFT) drives forward.
-      this.scrollPos += cfg.speed * safeDt;
-      this.streakTime += cfg.speed * safeDt;
+      this.scrollPos += travelSpeed * safeDt;
+      this.streakTime += travelSpeed * safeDt;
       // Keep float precision crisp over multi-hour exhibition sessions
       if (this.scrollPos > 1e7) this.scrollPos %= 1e6;
       if (this.streakTime > 1e7) this.streakTime %= 1e6;
+    }
+
+    this.weatherTime += safeDt;
+    if (this.weatherTime > 1e6) this.weatherTime %= 10000;
+
+    const activeRain =
+      cfg.weatherMode === 'rain' || cfg.weatherMode === 'sleet'
+        ? Math.max(0, Math.min(1, cfg.rainAmount))
+        : 0;
+    const activeSnow =
+      cfg.weatherMode === 'snow' || cfg.weatherMode === 'sleet'
+        ? Math.max(0, Math.min(1, cfg.snowAmount))
+        : 0;
+
+    // Advance pooled rain ripples (scroll with road speed in road-local coordinates)
+    if (activeRain > 0.01) {
+      const rippleCount = Math.max(8, Math.round(activeRain * RIPPLE_POOL_SIZE));
+      const spanHalf = 1350;
+      const roadDx = travelSpeed * safeDt;
+      for (let i = 0; i < rippleCount; i++) {
+        const rp = this.ripples[i];
+        rp.age += safeDt;
+        rp.worldX += roadDx;
+        if (rp.age >= rp.life || rp.worldX > spanHalf) {
+          rp.age = rp.age >= rp.life ? rp.age % rp.life : 0;
+          rp.life = 0.42 + this.weatherRng() * 0.56;
+          rp.worldX = (this.weatherRng() * 2 - 1) * spanHalf;
+          rp.yNorm = (this.weatherRng() * 2 - 1) * 0.96;
+          rp.maxR = 11 + this.weatherRng() * (14 + activeRain * 14);
+          rp.splashSeed = this.weatherRng() * 100;
+          rp.ringCount = this.weatherRng() > 0.36 ? 2 : 1;
+        }
+      }
+
+      // Advance airborne rain streaks (normalized view space aligned with travel direction)
+      const streakCount = Math.max(12, Math.round(activeRain * RAIN_STREAK_POOL_SIZE));
+      const speedNorm = travelSpeed / 1200;
+      for (let i = 0; i < streakCount; i++) {
+        const st = this.rainStreaks[i];
+        st.x += (0.28 + speedNorm * 0.95) * st.speedMul * safeDt;
+        st.y += (0.62 + activeRain * 0.35) * st.speedMul * safeDt;
+        if (st.x > 1.08) st.x -= 2.16;
+        if (st.y > 1.08) st.y -= 2.16;
+      }
+    }
+
+    // Advance pooled snowflakes (normalized view space with gentle lateral drift + travel wind)
+    if (activeSnow > 0.01) {
+      const snowCount = Math.max(14, Math.round(activeSnow * SNOW_POOL_SIZE));
+      const speedNorm = travelSpeed / 1400;
+      for (let i = 0; i < snowCount; i++) {
+        const fl = this.snowFlakes[i];
+        fl.x += (0.04 + speedNorm * 0.68) * fl.depth * safeDt;
+        fl.y += (0.12 + activeSnow * 0.14) * fl.depth * safeDt;
+        if (fl.x > 1.1) {
+          fl.x -= 2.2;
+          fl.y = this.weatherRng() * 2 - 1;
+        }
+        if (fl.y > 1.1) {
+          fl.y -= 2.2;
+          fl.x = this.weatherRng() * 2 - 1;
+        }
+      }
     }
   }
 
@@ -626,13 +1007,32 @@ export class RoadRenderer {
     const ctx = this.ctx;
     const w = this.width;
     const h = this.height;
-    const diag = Math.hypot(w, h) + 280;
-    const halfSpan = diag * 0.6;
+    const zoom = Math.max(0.5, Math.min(2.5, cfg.cameraZoom));
+    const maxOffset = Math.max(
+      Math.hypot(cfg.offsetX, cfg.offsetY),
+      Math.hypot(cfg.guideOffsetX, cfg.guideOffsetY)
+    );
+    const diag = Math.hypot(w / zoom, h / zoom) + maxOffset * 2 + 320;
+    const halfSpan = diag * 0.65;
     const roadHalfW = cfg.roadWidth * 0.5;
-    const cx = w * 0.5 + cfg.offsetX;
-    const cy = h * 0.5 + cfg.offsetY;
     const rad = (cfg.angleDeg * Math.PI) / 180;
     const scroll = this.scrollPos;
+
+    // Soft-clamped sunlight parameters (prevents white-out clipping even at sunIntensity = 2.0)
+    const sunRaw = Math.max(0, Math.min(2, cfg.sunIntensity));
+    const sunSoft = 1 - Math.exp(-sunRaw * 0.85); // 0 -> 0, 1 -> 0.57, 2 -> 0.82
+    const sunRgb = this.getSunRgb(cfg.sunColor);
+    const sunRad = (cfg.sunAngleDeg * Math.PI) / 180;
+    const activeRain =
+      cfg.weatherMode === 'rain' || cfg.weatherMode === 'sleet'
+        ? Math.max(0, Math.min(1, cfg.rainAmount))
+        : 0;
+    const activeSnow =
+      cfg.weatherMode === 'snow' || cfg.weatherMode === 'sleet'
+        ? Math.max(0, Math.min(1, cfg.snowAmount))
+        : 0;
+    // Slight visual moisture response when raining without altering saved wetness slider
+    const effectiveWetness = Math.min(1, cfg.wetness + activeRain * 0.28);
 
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -641,9 +1041,14 @@ export class RoadRenderer {
     ctx.fillStyle = this.cache.vergeBaseColor;
     ctx.fillRect(0, 0, w, h);
 
+    // Camera zoom transform centered at screen center (scales road, markings, puddles, streaks, weather & guide together)
+    ctx.save();
+    ctx.translate(w * 0.5, h * 0.5);
+    ctx.scale(zoom, zoom);
+
     // Transform to road local frame (local -X = forward direction; at 0° points LEFT)
     ctx.save();
-    ctx.translate(cx, cy);
+    ctx.translate(cfg.offsetX, cfg.offsetY);
     ctx.rotate(rad);
 
     // 2. Outer Verge / Embankment scrolling along local +X
@@ -674,15 +1079,25 @@ export class RoadRenderer {
       ctx.fillRect(-halfSpan, -roadHalfW, halfSpan * 2, cfg.roadWidth);
     }
 
-    // Subtle transverse wet sheen gradient (only strengthens with wetness)
-    if (cfg.wetness > 0.02) {
+    // Subtle transverse wet sheen gradient influenced by sunlight angle, color, and soft-clamped intensity
+    if (effectiveWetness > 0.02) {
+      const wetHiRgb = mixRgb({ r: 180, g: 198, b: 224 }, sunRgb, 0.35 + sunSoft * 0.35);
+      const sunLocalShift = Math.sin(sunRad - rad) * 0.14;
       const grad = ctx.createLinearGradient(0, -roadHalfW, 0, roadHalfW);
-      const aEdge = 0.22 * cfg.wetness;
-      const aCenter = 0.14 * cfg.wetness;
+      const aEdge = 0.22 * effectiveWetness;
+      const aCenter = 0.16 * effectiveWetness * (0.45 + sunSoft * 0.85);
+      const hiStop1 = Math.max(0.14, Math.min(0.42, 0.28 + sunLocalShift));
+      const hiStop2 = Math.max(0.58, Math.min(0.86, 0.72 + sunLocalShift));
       grad.addColorStop(0, `rgba(6, 9, 14, ${aEdge.toFixed(3)})`);
-      grad.addColorStop(0.28, `rgba(180, 198, 224, ${(aCenter * 0.55).toFixed(3)})`);
-      grad.addColorStop(0.5, `rgba(10, 13, 18, ${(aEdge * 0.55).toFixed(3)})`);
-      grad.addColorStop(0.72, `rgba(180, 198, 224, ${(aCenter * 0.48).toFixed(3)})`);
+      grad.addColorStop(
+        hiStop1,
+        `rgba(${wetHiRgb.r}, ${wetHiRgb.g}, ${wetHiRgb.b}, ${(aCenter * 0.62).toFixed(3)})`
+      );
+      grad.addColorStop(0.5, `rgba(10, 13, 18, ${(aEdge * 0.52).toFixed(3)})`);
+      grad.addColorStop(
+        hiStop2,
+        `rgba(${wetHiRgb.r}, ${wetHiRgb.g}, ${wetHiRgb.b}, ${(aCenter * 0.5).toFixed(3)})`
+      );
       grad.addColorStop(1, `rgba(6, 9, 14, ${aEdge.toFixed(3)})`);
       ctx.fillStyle = grad;
       ctx.fillRect(-halfSpan, -roadHalfW, halfSpan * 2, cfg.roadWidth);
@@ -804,109 +1219,177 @@ export class RoadRenderer {
     ctx.fillStyle = gBot;
     ctx.fillRect(-halfSpan, roadHalfW - gutterH, halfSpan * 2, gutterH);
 
-    // 8. Road Markings (rendered crisp — painted edge lines, lane dividers, center line, crosswalks)
-    // Helper: draw crisp crosswalk zebra stripes scrolling under road
-    if (cfg.showCrosswalk) {
-      const cwInterval = Math.max(500, cfg.crosswalkInterval);
-      const cwOff = ((scroll % cwInterval) + cwInterval) % cwInterval;
-      const cwStart = -Math.ceil(halfSpan / cwInterval) * cwInterval - cwInterval + cwOff;
-      const barPitch = 42;
-      const barW = 20;
-      const cwW = Math.min(cfg.crosswalkWidth, 380);
-      ctx.fillStyle = cfg.edgeLineColor;
-
-      for (let x = cwStart; x < halfSpan + cwInterval; x += cwInterval) {
-        for (let y = -innerHalfW + 10; y < innerHalfW - barW * 0.6; y += barPitch) {
-          ctx.fillRect(x - cwW * 0.5, y, cwW, barW);
-        }
-        // Subtle crisp stop line ahead of crosswalk (toward forward -X)
-        ctx.fillRect(x - cwW * 0.5 - 52, -innerHalfW, 12, innerHalfW * 2);
+    // 7.5. Puddle Base Darkening & Capillary Wet Rim (suppresses coarse dry grain inside water)
+    const hasPuddles = cfg.puddleAmount > 0.01;
+    const puddleScaleX = PUDDLE_DRAW_W / PUDDLE_GEN_W;
+    const puddleScaleY = PUDDLE_DRAW_H / PUDDLE_GEN_H;
+    if (hasPuddles) {
+      const pDarkPat = ctx.createPattern(this.cache.puddleDarkCanvas, 'repeat');
+      if (pDarkPat) {
+        const m = new DOMMatrix()
+          .translate(scroll % PUDDLE_DRAW_W, -PUDDLE_DRAW_H * 0.5)
+          .scale(puddleScaleX, puddleScaleY);
+        pDarkPat.setTransform(m);
+        ctx.fillStyle = pDarkPat;
+        ctx.fillRect(-halfSpan, -roadHalfW, halfSpan * 2, cfg.roadWidth);
       }
     }
 
-    // Outer white edge lines (路側帯)
-    if (cfg.edgeLineEnabled) {
-      ctx.fillStyle = cfg.edgeLineColor;
-      const ew = cfg.edgeLineWidth;
-      ctx.fillRect(-halfSpan, -innerHalfW - ew * 0.5, halfSpan * 2, ew);
-      ctx.fillRect(-halfSpan, innerHalfW - ew * 0.5, halfSpan * 2, ew);
-    }
+    // 8. Road Markings (crosswalk, stop line, outer edge lines, center line, lane dividers)
+    // Drawn into offscreen markingsCanvas when wear > 0.01 so destination-out chips ALL markings realistically!
+    const drawAllMarkings = (mCtx: CanvasRenderingContext2D) => {
+      if (cfg.showCrosswalk) {
+        const cwInterval = Math.max(500, cfg.crosswalkInterval);
+        const cwOff = ((scroll % cwInterval) + cwInterval) % cwInterval;
+        const cwStart = -Math.ceil(halfSpan / cwInterval) * cwInterval - cwInterval + cwOff;
+        const barW = Math.max(8, Math.min(60, cfg.crosswalkBarWidth));
+        const barGap = Math.max(6, Math.min(60, cfg.crosswalkBarGap));
+        const pitch = barW + barGap;
+        const cwW = Math.min(cfg.crosswalkWidth, 400);
 
-    // Internal lane dividers & Center line
-    const drawDashedLine = (y: number, width: number, color: string, dashLen: number, pitch: number) => {
-      const safePitch = Math.max(dashLen + 16, pitch);
-      const off = ((scroll % safePitch) + safePitch) % safePitch;
-      const startX = -Math.ceil(halfSpan / safePitch) * safePitch - safePitch + off;
-      ctx.fillStyle = color;
-      for (let x = startX; x < halfSpan + safePitch; x += safePitch) {
-        ctx.fillRect(x, y - width * 0.5, dashLen, width);
-      }
-    };
+        // Compute usable carriageway width inside outer white edge lines & center bars symmetrically
+        const usableEdgeClear = cfg.edgeLineEnabled ? cfg.edgeLineWidth * 0.5 + 8 : 10;
+        const availableSpan = Math.max(barW, (innerHalfW - usableEdgeClear) * 2);
+        const barCount = Math.max(1, Math.floor((availableSpan + barGap) / pitch));
+        const totalBarsHeight = barCount * barW + (barCount - 1) * barGap;
+        const startY = -totalBarsHeight * 0.5;
 
-    const drawCenterMarking = (y: number) => {
-      const cw = cfg.centerLineWidth;
-      if (cfg.centerLineType === 'solid') {
-        ctx.fillStyle = cfg.centerLineColor;
-        ctx.fillRect(-halfSpan, y - cw * 0.5, halfSpan * 2, cw);
-      } else if (cfg.centerLineType === 'dashed') {
-        drawDashedLine(y, cw, cfg.centerLineColor, cfg.dashLength, cfg.dashPitch);
-      } else if (cfg.centerLineType === 'double_yellow') {
-        const doubleCol =
-          cfg.centerLineColor.toLowerCase() === '#eceff3' || cfg.centerLineColor.toLowerCase() === '#eef1f5'
-            ? '#eab308'
-            : cfg.centerLineColor;
-        const gap = Math.max(5, cw * 0.85);
-        ctx.fillStyle = doubleCol;
-        ctx.fillRect(-halfSpan, y - gap * 0.5 - cw, halfSpan * 2, cw);
-        ctx.fillRect(-halfSpan, y + gap * 0.5, halfSpan * 2, cw);
-      }
-    };
+        mCtx.fillStyle = cfg.edgeLineColor;
 
-    if (laneCount === 1) {
-      // Optional center guide if explicitly switched to non-none? Keep clean unless dashed/solid/double_yellow
-      if (cfg.centerLineType !== 'none' && cfg.centerLineType !== 'dashed') {
-        drawCenterMarking(0);
-      }
-    } else if (laneCount === 2) {
-      drawCenterMarking(0);
-    } else if (laneCount === 3) {
-      // 3-lane highway: two crisp dashed lane dividers
-      for (let i = 1; i < 3; i++) {
-        const y = -innerHalfW + i * laneWidth;
-        drawDashedLine(y, cfg.laneDividerWidth, cfg.laneDividerColor, cfg.dashLength, cfg.dashPitch);
-      }
-    } else {
-      // 4-lane road: center marking at y=0, dashed white dividers at lane 1|2 and 3|4
-      drawCenterMarking(0);
-      drawDashedLine(-laneWidth, cfg.laneDividerWidth, cfg.laneDividerColor, cfg.dashLength, cfg.dashPitch);
-      drawDashedLine(laneWidth, cfg.laneDividerWidth, cfg.laneDividerColor, cfg.dashLength, cfg.dashPitch);
-    }
-
-    // Apply subtle asphalt paint chipping / wear texture along road markings
-    if (cfg.markingWear > 0.02) {
-      const wearPattern = ctx.createPattern(this.cache.wearCanvas, 'repeat');
-      if (wearPattern) {
-        const m = new DOMMatrix().translate(scroll % WEAR_SIZE, -WEAR_SIZE * 0.5);
-        wearPattern.setTransform(m);
-        ctx.fillStyle = wearPattern;
-        if (cfg.edgeLineEnabled) {
-          ctx.fillRect(-halfSpan, -innerHalfW - cfg.edgeLineWidth * 0.5, halfSpan * 2, cfg.edgeLineWidth);
-          ctx.fillRect(-halfSpan, innerHalfW - cfg.edgeLineWidth * 0.5, halfSpan * 2, cfg.edgeLineWidth);
-        }
-        if (laneCount === 2 || laneCount === 4) {
-          ctx.fillRect(-halfSpan, -cfg.centerLineWidth * 1.6, halfSpan * 2, cfg.centerLineWidth * 3.2);
-        }
-        if (laneCount === 3) {
-          for (let i = 1; i < 3; i++) {
-            const y = -innerHalfW + i * laneWidth;
-            ctx.fillRect(-halfSpan, y - cfg.laneDividerWidth, halfSpan * 2, cfg.laneDividerWidth * 2);
+        for (let x = cwStart; x < halfSpan + cwInterval; x += cwInterval) {
+          for (let i = 0; i < barCount; i++) {
+            const y = startY + i * pitch;
+            mCtx.fillRect(x - cwW * 0.5, y, cwW, barW);
           }
-        }
-        if (laneCount === 4) {
-          ctx.fillRect(-halfSpan, -laneWidth - cfg.laneDividerWidth, halfSpan * 2, cfg.laneDividerWidth * 2);
-          ctx.fillRect(-halfSpan, laneWidth - cfg.laneDividerWidth, halfSpan * 2, cfg.laneDividerWidth * 2);
+          // Subtle crisp stop line ahead of crosswalk (toward forward -X)
+          mCtx.fillRect(x - cwW * 0.5 - 52, -innerHalfW, 12, innerHalfW * 2);
         }
       }
+
+      if (cfg.edgeLineEnabled) {
+        mCtx.fillStyle = cfg.edgeLineColor;
+        const ew = cfg.edgeLineWidth;
+        mCtx.fillRect(-halfSpan, -innerHalfW - ew * 0.5, halfSpan * 2, ew);
+        mCtx.fillRect(-halfSpan, innerHalfW - ew * 0.5, halfSpan * 2, ew);
+      }
+
+      const drawDashedLine = (y: number, width: number, color: string, dashLen: number, pitch: number) => {
+        const safePitch = Math.max(dashLen + 16, pitch);
+        const off = ((scroll % safePitch) + safePitch) % safePitch;
+        const startX = -Math.ceil(halfSpan / safePitch) * safePitch - safePitch + off;
+        mCtx.fillStyle = color;
+        for (let x = startX; x < halfSpan + safePitch; x += safePitch) {
+          mCtx.fillRect(x, y - width * 0.5, dashLen, width);
+        }
+      };
+
+      const drawCenterMarking = (y: number) => {
+        const cw = cfg.centerLineWidth;
+        if (cfg.centerLineType === 'solid') {
+          mCtx.fillStyle = cfg.centerLineColor;
+          mCtx.fillRect(-halfSpan, y - cw * 0.5, halfSpan * 2, cw);
+        } else if (cfg.centerLineType === 'dashed') {
+          drawDashedLine(y, cw, cfg.centerLineColor, cfg.dashLength, cfg.dashPitch);
+        } else if (cfg.centerLineType === 'double_yellow') {
+          const doubleCol =
+            cfg.centerLineColor.toLowerCase() === '#eceff3' || cfg.centerLineColor.toLowerCase() === '#eef1f5'
+              ? '#eab308'
+              : cfg.centerLineColor;
+          const gap = Math.max(5, cw * 0.85);
+          mCtx.fillStyle = doubleCol;
+          mCtx.fillRect(-halfSpan, y - gap * 0.5 - cw, halfSpan * 2, cw);
+          mCtx.fillRect(-halfSpan, y + gap * 0.5, halfSpan * 2, cw);
+        }
+      };
+
+      if (laneCount === 1) {
+        if (cfg.centerLineType !== 'none' && cfg.centerLineType !== 'dashed') {
+          drawCenterMarking(0);
+        }
+      } else if (laneCount === 2) {
+        drawCenterMarking(0);
+      } else if (laneCount === 3) {
+        for (let i = 1; i < 3; i++) {
+          const y = -innerHalfW + i * laneWidth;
+          drawDashedLine(y, cfg.laneDividerWidth, cfg.laneDividerColor, cfg.dashLength, cfg.dashPitch);
+        }
+      } else {
+        drawCenterMarking(0);
+        drawDashedLine(-laneWidth, cfg.laneDividerWidth, cfg.laneDividerColor, cfg.dashLength, cfg.dashPitch);
+        drawDashedLine(laneWidth, cfg.laneDividerWidth, cfg.laneDividerColor, cfg.dashLength, cfg.dashPitch);
+      }
+    };
+
+    if (cfg.markingWear > 0.01) {
+      const mCtx = this.markingsCtx;
+      mCtx.save();
+      mCtx.setTransform(1, 0, 0, 1, 0, 0);
+      mCtx.clearRect(0, 0, this.markingsCanvas.width, this.markingsCanvas.height);
+      mCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      mCtx.translate(w * 0.5, h * 0.5);
+      mCtx.scale(zoom, zoom);
+      mCtx.translate(cfg.offsetX, cfg.offsetY);
+      mCtx.rotate(rad);
+      mCtx.globalCompositeOperation = 'source-over';
+      drawAllMarkings(mCtx);
+
+      // True alpha-channel erasure across ALL markings (solid, dashed, double yellow, crosswalk, edge lines)
+      const wearPattern = mCtx.createPattern(this.cache.wearCanvas, 'repeat');
+      if (wearPattern) {
+        mCtx.globalCompositeOperation = 'destination-out';
+        const wm = new DOMMatrix().translate(scroll % WEAR_W, -WEAR_H * 0.5);
+        wearPattern.setTransform(wm);
+        mCtx.fillStyle = wearPattern;
+        mCtx.fillRect(-halfSpan, -roadHalfW, halfSpan * 2, cfg.roadWidth);
+      }
+      mCtx.restore();
+
+      // Blit eroded markings onto main canvas in identity screen space (preserving asphalt clip!)
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(this.markingsCanvas, 0, 0);
+      ctx.restore();
+    } else {
+      drawAllMarkings(ctx);
+    }
+
+    // 8.5. Puddle Sky / Ambient / Streetlight Reflection Glaze (sits delicately over road & submerged paint)
+    if (hasPuddles && cfg.puddleReflection > 0.01) {
+      const pRefPat = ctx.createPattern(this.cache.puddleReflectCanvas, 'repeat');
+      if (pRefPat) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, 0.55 + sunSoft * 0.65);
+        const m = new DOMMatrix()
+          .translate(scroll % PUDDLE_DRAW_W, -PUDDLE_DRAW_H * 0.5)
+          .scale(puddleScaleX, puddleScaleY);
+        pRefPat.setTransform(m);
+        ctx.fillStyle = pRefPat;
+        ctx.fillRect(-halfSpan, -roadHalfW, halfSpan * 2, cfg.roadWidth);
+        ctx.restore();
+      }
+
+      // Soft directional sun glint across puddles (angle + color + gentle clamp)
+      if (sunSoft > 0.08) {
+        const sunLocalCos = Math.cos(sunRad - rad);
+        const sunLocalSin = Math.sin(sunRad - rad);
+        const glintGrad = ctx.createLinearGradient(
+          -sunLocalCos * halfSpan * 0.45,
+          -sunLocalSin * roadHalfW,
+          sunLocalCos * halfSpan * 0.45,
+          sunLocalSin * roadHalfW
+        );
+        const gAlpha = Math.min(0.18, cfg.puddleAmount * cfg.puddleReflection * sunSoft * 0.22);
+        glintGrad.addColorStop(0, `rgba(${sunRgb.r}, ${sunRgb.g}, ${sunRgb.b}, ${gAlpha.toFixed(3)})`);
+        glintGrad.addColorStop(0.55, `rgba(${sunRgb.r}, ${sunRgb.g}, ${sunRgb.b}, ${(gAlpha * 0.18).toFixed(3)})`);
+        glintGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = glintGrad;
+        ctx.fillRect(-halfSpan, -roadHalfW, halfSpan * 2, cfg.roadWidth);
+      }
+    }
+
+    // 8.75. Raindrop Ripples & Micro Splashes on Road Surface (scrolling with car speed)
+    if (activeRain > 0.01) {
+      this.drawRainRipples(ctx, roadHalfW, activeRain, effectiveWetness, cfg.puddleAmount, sunRgb, sunSoft);
     }
 
     // 9. Debris / Dust / Fallen Leaves near both shoulders
@@ -961,14 +1444,36 @@ export class RoadRenderer {
 
     ctx.restore(); // end road rotation/translation
 
-    // 12. Vehicle Alignment Guide Frame & Center Axis (positioned independently on screen)
+    // 11.5. Airborne Precipitation (Rain streaks & Snowflakes synced with cameraZoom and travel angle)
+    if (activeRain > 0.01 || activeSnow > 0.01) {
+      const viewHalfW = (w / zoom) * 0.58;
+      const viewHalfH = (h / zoom) * 0.58;
+      const viewDiagHalf = Math.hypot(viewHalfW, viewHalfH);
+
+      ctx.save();
+      ctx.rotate(rad);
+      if (activeRain > 0.01) {
+        this.drawRainStreaks(ctx, viewDiagHalf, activeRain, cfg.speed, sunRgb, sunSoft);
+      }
+      if (activeSnow > 0.01) {
+        this.drawSnowFlakes(ctx, viewDiagHalf, activeSnow, sunRgb, sunSoft);
+      }
+      ctx.restore();
+    }
+
+    // 12. Vehicle Alignment Guide Frame & Center Axis (inside same camera zoom space)
     if (cfg.showGuide) {
       ctx.save();
-      ctx.translate(w * 0.5 + cfg.guideOffsetX, h * 0.5 + cfg.guideOffsetY);
+      ctx.translate(cfg.guideOffsetX, cfg.guideOffsetY);
       ctx.rotate(rad);
       this.drawVehicleGuide(ctx, cfg, isGuideActive);
       ctx.restore();
     }
+
+    ctx.restore(); // end camera zoom transform
+
+    // 12.5. Screen-Space Directional Sunlight Illumination & Tone Balance (soft-clamped to avoid whiteout)
+    this.drawSunlightPass(ctx, w, h, sunRaw, sunSoft, sunRgb, sunRad);
 
     // 13. Subtle Screen-Space Vignette for studio tabletop framing
     if (cfg.vignetteIntensity > 0.01) {
@@ -979,6 +1484,195 @@ export class RoadRenderer {
       vig.addColorStop(1, `rgba(0, 0, 0, ${(cfg.vignetteIntensity * 0.82).toFixed(3)})`);
       ctx.fillStyle = vig;
       ctx.fillRect(0, 0, w, h);
+    }
+
+    ctx.restore();
+  }
+
+  private drawRainRipples(
+    ctx: CanvasRenderingContext2D,
+    roadHalfW: number,
+    activeRain: number,
+    effectiveWetness: number,
+    puddleAmount: number,
+    sunRgb: RgbColor,
+    sunSoft: number
+  ): void {
+    const count = Math.max(8, Math.round(activeRain * RIPPLE_POOL_SIZE));
+    const rippleRgb = mixRgb(WHITE_RGB, sunRgb, 0.25 + sunSoft * 0.4);
+    const moistureBoost = 0.65 + effectiveWetness * 0.45 + puddleAmount * 0.45;
+    const baseAlpha = Math.min(0.62, (0.2 + activeRain * 0.22) * moistureBoost * (0.55 + sunSoft * 0.55));
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let i = 0; i < count; i++) {
+      const rp = this.ripples[i];
+      const t = rp.age / rp.life;
+      if (t < 0 || t > 1) continue;
+
+      const x = rp.worldX;
+      const y = rp.yNorm * roadHalfW;
+      const easeOut = 1 - Math.pow(1 - t, 2.2);
+      const radius = 1.6 + easeOut * rp.maxR;
+      const fade = Math.pow(1 - t, 1.45);
+      const alpha = baseAlpha * fade;
+
+      ctx.strokeStyle = `rgba(${rippleRgb.r}, ${rippleRgb.g}, ${rippleRgb.b}, ${alpha.toFixed(3)})`;
+      ctx.lineWidth = Math.max(0.75, 1.5 - t * 0.65);
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (rp.ringCount === 2 && t > 0.14) {
+        const innerT = (t - 0.14) / 0.86;
+        const innerR = 1.0 + (1 - Math.pow(1 - innerT, 2)) * (rp.maxR * 0.62);
+        const innerAlpha = alpha * 0.58 * (1 - innerT * 0.4);
+        ctx.strokeStyle = `rgba(${rippleRgb.r}, ${rippleRgb.g}, ${rippleRgb.b}, ${innerAlpha.toFixed(3)})`;
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.arc(x, y, innerR, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Brief micro splash crown highlight near impact (first 26% of ripple life)
+      if (t < 0.26) {
+        const splashFade = (1 - t / 0.26) * Math.min(0.85, baseAlpha * 1.45);
+        ctx.fillStyle = `rgba(${rippleRgb.r}, ${rippleRgb.g}, ${rippleRgb.b}, ${splashFade.toFixed(3)})`;
+        const spread = 2 + (t / 0.26) * 7.5;
+        for (let s = 0; s < 3; s++) {
+          const ang = rp.splashSeed + s * 2.094;
+          ctx.beginPath();
+          ctx.arc(x + Math.cos(ang) * spread, y + Math.sin(ang) * spread, 1.05, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawRainStreaks(
+    ctx: CanvasRenderingContext2D,
+    spanHalf: number,
+    activeRain: number,
+    speed: number,
+    sunRgb: RgbColor,
+    sunSoft: number
+  ): void {
+    const count = Math.max(12, Math.round(activeRain * RAIN_STREAK_POOL_SIZE));
+    const dropRgb = mixRgb(WHITE_RGB, sunRgb, 0.22 + sunSoft * 0.28);
+    // Keep airborne streaks subtle so miniature car photography stays clean
+    const masterAlpha = Math.min(0.34, (0.1 + activeRain * 0.2) * (0.65 + sunSoft * 0.45));
+    const speedLenMul = 0.75 + Math.min(1.5, speed / 950);
+    const slantX = 0.42 + Math.min(0.65, speed / 1200);
+    const slantY = 0.9;
+    const norm = Math.hypot(slantX, slantY);
+    const ux = slantX / norm;
+    const uy = slantY / norm;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let i = 0; i < count; i++) {
+      const st = this.rainStreaks[i];
+      const x = st.x * spanHalf;
+      const y = st.y * spanHalf;
+      const len = st.len * speedLenMul;
+      ctx.strokeStyle = `rgba(${dropRgb.r}, ${dropRgb.g}, ${dropRgb.b}, ${(st.alpha * masterAlpha).toFixed(3)})`;
+      ctx.lineWidth = st.width;
+      ctx.beginPath();
+      ctx.moveTo(x - ux * len, y - uy * len);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawSnowFlakes(
+    ctx: CanvasRenderingContext2D,
+    spanHalf: number,
+    activeSnow: number,
+    sunRgb: RgbColor,
+    sunSoft: number
+  ): void {
+    const count = Math.max(14, Math.round(activeSnow * SNOW_POOL_SIZE));
+    const flakeRgb = mixRgb(WHITE_RGB, sunRgb, 0.16 + sunSoft * 0.2);
+    const masterAlpha = Math.min(0.86, 0.36 + activeSnow * 0.48);
+
+    ctx.save();
+    for (let i = 0; i < count; i++) {
+      const fl = this.snowFlakes[i];
+      const sway = Math.sin(this.weatherTime * fl.driftFreq + fl.phase) * fl.driftAmp;
+      const x = (fl.x + sway * 0.4) * spanHalf;
+      const y = (fl.y + sway) * spanHalf;
+      const r = fl.radius * (0.78 + activeSnow * 0.28);
+      const a = fl.alpha * masterAlpha * (0.72 + sunSoft * 0.35);
+
+      ctx.fillStyle = `rgba(${flakeRgb.r}, ${flakeRgb.g}, ${flakeRgb.b}, ${Math.min(0.92, a).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawSunlightPass(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    sunRaw: number,
+    sunSoft: number,
+    sunRgb: RgbColor,
+    sunRad: number
+  ): void {
+    ctx.save();
+
+    // 1. Uniform dim when sunIntensity < 1.0 (keeps low-light / overcast moods authentic)
+    if (sunRaw < 0.99) {
+      const dimAlpha = (1 - sunRaw) * 0.44;
+      ctx.fillStyle = `rgba(6, 9, 15, ${dimAlpha.toFixed(3)})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // 2. Gentle directional sunlight gradient angled by sunAngleDeg (0° = Left)
+    // Screen coordinates: cos(0) = -1 so 0° places sun on the LEFT edge.
+    const dirX = -Math.cos(sunRad);
+    const dirY = -Math.sin(sunRad);
+    const halfDiag = Math.hypot(w, h) * 0.55;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const sx = cx + dirX * halfDiag;
+    const sy = cy + dirY * halfDiag;
+    const ex = cx - dirX * halfDiag;
+    const ey = cy - dirY * halfDiag;
+
+    if (sunSoft > 0.02) {
+      // Soft warm/cool colored sunlight sheen capped well below white-out
+      const keyAlpha = Math.min(0.18, sunSoft * 0.21);
+      const shadeAlpha = Math.min(0.24, sunSoft * 0.22);
+      const lGrad = ctx.createLinearGradient(sx, sy, ex, ey);
+      lGrad.addColorStop(0, `rgba(${sunRgb.r}, ${sunRgb.g}, ${sunRgb.b}, ${keyAlpha.toFixed(3)})`);
+      lGrad.addColorStop(0.42, `rgba(${sunRgb.r}, ${sunRgb.g}, ${sunRgb.b}, ${(keyAlpha * 0.24).toFixed(3)})`);
+      lGrad.addColorStop(0.75, `rgba(6, 8, 13, ${(shadeAlpha * 0.42).toFixed(3)})`);
+      lGrad.addColorStop(1, `rgba(4, 6, 10, ${shadeAlpha.toFixed(3)})`);
+      ctx.fillStyle = lGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      // Gentle radial specular glow toward sun direction (screen blend, softly clamped)
+      if (sunRaw > 0.35) {
+        const extraBloom = Math.min(0.12, Math.max(0, (sunRaw - 0.35) / 1.65) * 0.11);
+        const rGrad = ctx.createRadialGradient(
+          cx + dirX * w * 0.48,
+          cy + dirY * h * 0.48,
+          0,
+          cx + dirX * w * 0.48,
+          cy + dirY * h * 0.48,
+          Math.max(w, h) * 0.78
+        );
+        rGrad.addColorStop(0, `rgba(${sunRgb.r}, ${sunRgb.g}, ${sunRgb.b}, ${extraBloom.toFixed(3)})`);
+        rGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.globalCompositeOperation = 'screen';
+        ctx.fillStyle = rGrad;
+        ctx.fillRect(0, 0, w, h);
+      }
     }
 
     ctx.restore();
@@ -1077,8 +1771,9 @@ export class RoadRenderer {
   }
 
   private drawVehicleGuide(ctx: CanvasRenderingContext2D, cfg: RoadConfig, isActive = false): void {
-    const gl = cfg.guideLength;
-    const gw = cfg.guideWidth;
+    const scale = Math.max(0.5, Math.min(2.5, cfg.guideScale ?? 1));
+    const gl = cfg.guideLength * scale;
+    const gw = cfg.guideWidth * scale;
     const hl = gl * 0.5;
     const hw = gw * 0.5;
 

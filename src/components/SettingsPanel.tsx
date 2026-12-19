@@ -3,6 +3,8 @@ import {
   Check,
   Copy,
   Crosshair,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   RotateCcw,
@@ -20,6 +22,7 @@ import {
   RoadConfig,
   ShoulderStyle,
   VergeTheme,
+  WeatherMode,
   sanitizeConfig,
 } from '../types/road';
 import {
@@ -39,6 +42,8 @@ interface SettingsPanelProps {
   activePresetId: string | null;
   history: HistoryEntry[];
   wakeLockActive: boolean;
+  isFullscreen: boolean;
+  onToggleFullscreen: () => void;
   onUpdate: (patch: Partial<RoadConfig>) => void;
   onResetPosition: () => void;
   onResetDefaults: () => void;
@@ -59,6 +64,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   activePresetId,
   history,
   wakeLockActive,
+  isFullscreen,
+  onToggleFullscreen,
   onUpdate,
   onResetPosition,
   onResetDefaults,
@@ -146,6 +153,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            title={isFullscreen ? '全画面を終了' : '全画面表示'}
+            aria-label={isFullscreen ? '全画面を終了' : '全画面表示'}
+            className={`inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
+              isFullscreen
+                ? 'border-amber-400/55 bg-amber-500/20 text-amber-300'
+                : 'border-white/12 bg-white/6 text-slate-300 hover:bg-white/14 hover:text-white'
+            }`}
+          >
+            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          </button>
           <button
             type="button"
             onClick={() => onUpdate({ isPlaying: !config.isPlaying })}
@@ -259,6 +279,33 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               ))}
             </div>
 
+            <SliderNumberField
+              label="カメラズーム"
+              hint="ホイール／ピンチ対応"
+              value={config.cameraZoom}
+              min={0.5}
+              max={2.5}
+              step={0.05}
+              unit="x"
+              onChange={(cameraZoom) => onUpdate({ cameraZoom })}
+            />
+            <div className="flex items-center gap-1.5 pt-0.5">
+              {[0.5, 1, 1.5, 2].map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  onClick={() => onUpdate({ cameraZoom: z })}
+                  className={`flex-1 min-h-[32px] rounded-md font-mono-num text-[11px] border transition-colors ${
+                    Math.abs(config.cameraZoom - z) < 0.025
+                      ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
+                      : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {z.toFixed(1)}x
+                </button>
+              ))}
+            </div>
+
             <SectionHeader title="表示位置（背景ドラッグで移動可）" />
             <SliderNumberField
               label="横位置 (X)"
@@ -284,7 +331,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               className="flex w-full min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-white/12 bg-white/6 text-xs font-medium text-slate-200 hover:bg-white/12 transition-colors"
             >
               <Crosshair className="h-3.5 w-3.5" />
-              位置・角度を中央にリセット
+              位置・角度・ズームを中央にリセット
             </button>
 
             <SectionHeader title="車両位置ガイド枠（枠内ドラッグで移動可）" />
@@ -312,6 +359,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   step={1}
                   unit="px"
                   onChange={(guideOffsetY) => onUpdate({ guideOffsetY })}
+                />
+                <SliderNumberField
+                  label="ガイド倍率"
+                  hint="縦横比維持で一括変更"
+                  value={config.guideScale}
+                  min={0.5}
+                  max={2.5}
+                  step={0.05}
+                  unit="x"
+                  onChange={(guideScale) => onUpdate({ guideScale })}
                 />
                 <SliderNumberField
                   label="枠の長さ（前後）"
@@ -519,6 +576,26 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   unit="px"
                   onChange={(crosswalkWidth) => onUpdate({ crosswalkWidth })}
                 />
+                <SliderNumberField
+                  label="帯の幅"
+                  hint="本数は自動調整"
+                  value={config.crosswalkBarWidth}
+                  min={8}
+                  max={60}
+                  step={1}
+                  unit="px"
+                  onChange={(crosswalkBarWidth) => onUpdate({ crosswalkBarWidth })}
+                />
+                <SliderNumberField
+                  label="帯の間隔"
+                  hint="上下対称・中央揃え"
+                  value={config.crosswalkBarGap}
+                  min={6}
+                  max={60}
+                  step={1}
+                  unit="px"
+                  onChange={(crosswalkBarGap) => onUpdate({ crosswalkBarGap })}
+                />
               </>
             )}
           </>
@@ -558,6 +635,133 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               max={1}
               step={0.02}
               onChange={(wetness) => onUpdate({ wetness })}
+            />
+
+            <SectionHeader title="水たまり表現（シームレス追従）" />
+            <SliderNumberField
+              label="水たまり量"
+              value={config.puddleAmount}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(puddleAmount) => onUpdate({ puddleAmount })}
+            />
+            <SliderNumberField
+              label="輪郭・広がり"
+              hint="柔らかさ/広さ"
+              value={config.puddleSpread}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(puddleSpread) => onUpdate({ puddleSpread })}
+            />
+            <SliderNumberField
+              label="反射の強さ"
+              value={config.puddleReflection}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(puddleReflection) => onUpdate({ puddleReflection })}
+            />
+            <SegmentedControl<RoadConfig['puddleTone']>
+              label="水たまりの色味"
+              value={config.puddleTone}
+              options={[
+                { value: 'sky', label: '青み' },
+                { value: 'overcast', label: '曇り空' },
+                { value: 'streetlight', label: '街灯' },
+              ]}
+              onChange={(puddleTone) => onUpdate({ puddleTone })}
+            />
+
+            <SectionHeader title="ライティング／太陽光" />
+            <SliderNumberField
+              label="太陽光の強さ"
+              hint="白飛び抑制あり"
+              value={config.sunIntensity}
+              min={0}
+              max={2}
+              step={0.05}
+              onChange={(sunIntensity) => onUpdate({ sunIntensity })}
+            />
+            <ColorRow
+              label="太陽光の色"
+              value={config.sunColor}
+              presets={['#fff8eb', '#ffb067', '#cbd5e1', '#f5c16c']}
+              onChange={(sunColor) => onUpdate({ sunColor })}
+            />
+            <div className="flex items-center gap-1.5 -mt-1">
+              {[
+                { label: '昼光', hex: '#fff8eb' },
+                { label: '朝夕', hex: '#ffb067' },
+                { label: '曇天', hex: '#cbd5e1' },
+                { label: '街灯', hex: '#f5c16c' },
+              ].map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => onUpdate({ sunColor: p.hex })}
+                  className={`flex-1 min-h-[28px] rounded-md text-[10px] border transition-colors ${
+                    config.sunColor.toLowerCase() === p.hex.toLowerCase()
+                      ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
+                      : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <SliderNumberField
+              label="太陽光の角度"
+              hint="0° = 左"
+              value={config.sunAngleDeg}
+              min={-180}
+              max={180}
+              step={1}
+              unit="°"
+              onChange={(sunAngleDeg) => onUpdate({ sunAngleDeg })}
+            />
+
+            <SectionHeader title="天候演出（雨・雪・波紋）" />
+            <SegmentedControl<WeatherMode>
+              label="天候モード"
+              value={config.weatherMode}
+              options={[
+                { value: 'none', label: 'なし' },
+                { value: 'rain', label: '雨' },
+                { value: 'snow', label: '雪' },
+                { value: 'sleet', label: 'みぞれ' },
+              ]}
+              onChange={(weatherMode) => {
+                const patch: Partial<RoadConfig> = { weatherMode };
+                if (weatherMode === 'rain' && config.rainAmount <= 0.01) {
+                  patch.rainAmount = 0.55;
+                } else if (weatherMode === 'snow' && config.snowAmount <= 0.01) {
+                  patch.snowAmount = 0.55;
+                } else if (weatherMode === 'sleet') {
+                  if (config.rainAmount <= 0.01) patch.rainAmount = 0.45;
+                  if (config.snowAmount <= 0.01) patch.snowAmount = 0.45;
+                }
+                onUpdate(patch);
+              }}
+            />
+            <SliderNumberField
+              label="雨量"
+              hint="波紋・水跳ね"
+              value={config.rainAmount}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(rainAmount) => onUpdate({ rainAmount })}
+            />
+            <SliderNumberField
+              label="降雪量"
+              hint="漂う雪粒"
+              value={config.snowAmount}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(snowAmount) => onUpdate({ snowAmount })}
             />
 
             <SectionHeader title="劣化・継ぎ目・補修" />
@@ -630,7 +834,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               onChange={(debrisIntensity) => onUpdate({ debrisIntensity })}
             />
             <SliderNumberField
-              label="白線の擦れ具合"
+              label="白線の擦れ（摩耗）"
+              hint="1.0で極薄"
               value={config.markingWear}
               min={0}
               max={1}
@@ -717,10 +922,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                         )}
                       </div>
                       <div className="font-mono-num text-[11px] text-slate-400 truncate">
-                        {entry.savedAt} · {entry.config.laneCount}車線 · {Math.round(entry.config.speed)}px/s · {Math.round(entry.config.angleDeg)}°
+                        {entry.savedAt} · {entry.config.laneCount}車線 · {Math.round(entry.config.speed)}px/s · {Math.round(entry.config.angleDeg)}° · {(entry.config.cameraZoom ?? 1).toFixed(2)}x
                       </div>
-                      <div className="font-mono-num text-[10px] text-slate-500">
-                        ガイド位置 X:{Math.round(entry.config.guideOffsetX)} / Y:{Math.round(entry.config.guideOffsetY)}
+                      <div className="font-mono-num text-[10px] text-slate-500 truncate">
+                        ガイド X:{Math.round(entry.config.guideOffsetX)}/Y:{Math.round(entry.config.guideOffsetY)} ({(entry.config.guideScale ?? 1).toFixed(2)}x) · 太陽 {(entry.config.sunIntensity ?? 1).toFixed(1)} · {entry.config.weatherMode === 'rain' ? '雨' : entry.config.weatherMode === 'snow' ? '雪' : entry.config.weatherMode === 'sleet' ? 'みぞれ' : '晴'}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5">

@@ -1,8 +1,8 @@
 {
   "id": "./",
-  "name": "Road Display v1.1",
+  "name": "Road Display v1.4",
   "short_name": "Road Display",
-  "version": "1.1",
+  "version": "1.4",
   "description": "ミニカー・車模型展示向けの真上90度俯瞰スクロール道路ディスプレイPWA（iPad Pro対応）",
   "start_url": "./",
   "scope": "./",
