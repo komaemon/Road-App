@@ -34,6 +34,8 @@ export function loadHistory(): HistoryEntry[] {
         id: String(item.id),
         name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : '保存済み設定',
         savedAt: typeof item.savedAt === 'string' ? item.savedAt : '',
+        presetId: typeof item.presetId === 'string' ? item.presetId : null,
+        presetName: typeof item.presetName === 'string' ? item.presetName : undefined,
         config: sanitizeConfig(item.config),
       }));
   } catch {
@@ -58,13 +60,22 @@ export function formatTimestamp(date: Date = new Date()): string {
   return `${y}/${m}/${d} ${hh}:${mm}`;
 }
 
-export function addHistoryEntry(existing: HistoryEntry[], config: RoadConfig, customName?: string): HistoryEntry[] {
+export function addHistoryEntry(
+  existing: HistoryEntry[],
+  config: RoadConfig,
+  customName?: string,
+  presetId?: string | null,
+  presetName?: string
+): HistoryEntry[] {
   const now = new Date();
-  const defaultLabel = `${config.laneCount}車線 · ${Math.round(config.speed)}px/s · ${Math.round(config.angleDeg)}°`;
+  const baseLabel = presetName ? `${presetName} · ` : '';
+  const defaultLabel = `${baseLabel}${config.laneCount}車線 · ${Math.round(config.speed)}px/s · ${Math.round(config.angleDeg)}°`;
   const entry: HistoryEntry = {
     id: `${now.getTime()}-${Math.random().toString(36).slice(2, 7)}`,
     name: customName && customName.trim() ? customName.trim() : defaultLabel,
     savedAt: formatTimestamp(now),
+    presetId: presetId ?? null,
+    presetName,
     config: sanitizeConfig(config),
   };
   // FIFO: keep latest MAX_HISTORY entries (newest at top, oldest dropped when > 5)
@@ -73,12 +84,20 @@ export function addHistoryEntry(existing: HistoryEntry[], config: RoadConfig, cu
   return next;
 }
 
-export function overwriteHistoryEntry(existing: HistoryEntry[], id: string, config: RoadConfig): HistoryEntry[] {
+export function overwriteHistoryEntry(
+  existing: HistoryEntry[],
+  id: string,
+  config: RoadConfig,
+  presetId?: string | null,
+  presetName?: string
+): HistoryEntry[] {
   const next = existing.map((item) =>
     item.id === id
       ? {
           ...item,
           savedAt: formatTimestamp(new Date()),
+          presetId: presetId ?? null,
+          presetName: presetName ?? item.presetName,
           config: sanitizeConfig(config),
         }
       : item

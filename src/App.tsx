@@ -21,10 +21,31 @@ export default function App() {
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [panelVisible, setPanelVisible] = useState<boolean>(true);
   const [hintVisible, setHintVisible] = useState<boolean>(true);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const hideTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const autoHidePausedRef = useRef<boolean>(false);
   const wakeLock = useWakeLock();
+
+  const showToast = useCallback((message: string) => {
+    setToastMessage(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 2400);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Persist current settings safely (debounced)
   useEffect(() => {
@@ -107,7 +128,11 @@ export default function App() {
     if (
       !(
         Object.keys(patch).length === 1 &&
-        ('offsetX' in patch || 'offsetY' in patch || 'isPlaying' in patch)
+        ('offsetX' in patch ||
+          'offsetY' in patch ||
+          'guideOffsetX' in patch ||
+          'guideOffsetY' in patch ||
+          'isPlaying' in patch)
       )
     ) {
       setActivePresetId(null);
@@ -122,11 +147,21 @@ export default function App() {
     }));
   }, []);
 
+  const handleDragGuideOffset = useCallback((dx: number, dy: number) => {
+    setConfig((prev) => ({
+      ...prev,
+      guideOffsetX: Math.max(-1000, Math.min(1000, prev.guideOffsetX + dx)),
+      guideOffsetY: Math.max(-1000, Math.min(1000, prev.guideOffsetY + dy)),
+    }));
+  }, []);
+
   const handleResetPosition = useCallback(() => {
     setConfig((prev) => ({
       ...prev,
       offsetX: 0,
       offsetY: 0,
+      guideOffsetX: 0,
+      guideOffsetY: 0,
       angleDeg: 0,
     }));
   }, []);
@@ -135,62 +170,86 @@ export default function App() {
     // Keep history untouched while restoring default road settings
     setConfig(sanitizeConfig(DEFAULT_CONFIG));
     setActivePresetId(null);
-  }, []);
+    showToast('デフォルト設定に戻しました（履歴は保持）');
+  }, [showToast]);
 
-  const handleApplyPreset = useCallback((id: string) => {
-    const found = PRESETS.find((p) => p.id === id);
-    if (!found) return;
-    setConfig((prev) =>
-      sanitizeConfig({
-        ...DEFAULT_CONFIG,
-        ...found.config,
-        // Keep user's placed guide size & position so placed model car stays aligned
-        offsetX: prev.offsetX,
-        offsetY: prev.offsetY,
-        showGuide: prev.showGuide,
-        guideLength: prev.guideLength,
-        guideWidth: prev.guideWidth,
-        guideColor: prev.guideColor,
-        guideOpacity: prev.guideOpacity,
-        isPlaying: true,
-      })
-    );
-    setActivePresetId(id);
-  }, []);
+  const handleApplyPreset = useCallback(
+    (id: string) => {
+      const found = PRESETS.find((p) => p.id === id);
+      if (!found) return;
+      setConfig((prev) =>
+        sanitizeConfig({
+          ...DEFAULT_CONFIG,
+          ...found.config,
+          // Keep user's placed model-car coordinates so car stays aligned on screen
+          offsetX: prev.offsetX,
+          offsetY: prev.offsetY,
+          guideOffsetX: prev.guideOffsetX,
+          guideOffsetY: prev.guideOffsetY,
+          guideLength: prev.guideLength,
+          guideWidth: prev.guideWidth,
+          isPlaying: true,
+        })
+      );
+      setActivePresetId(id);
+      showToast(`プリセット「${found.name}」を適用しました`);
+    },
+    [showToast]
+  );
 
   const handleSaveHistory = useCallback(
     (customName?: string) => {
-      setHistory((prev) => addHistoryEntry(prev, config, customName));
+      const presetName = PRESETS.find((p) => p.id === activePresetId)?.name;
+      setHistory((prev) => {
+        const next = addHistoryEntry(prev, config, customName, activePresetId, presetName);
+        showToast(`現在の設定を保存しました（${next.length}/5件）`);
+        return next;
+      });
     },
-    [config]
+    [activePresetId, config, showToast]
   );
 
-  const handleApplyHistory = useCallback((entry: HistoryEntry) => {
-    setConfig(sanitizeConfig(entry.config));
-    setActivePresetId(null);
-  }, []);
+  const handleApplyHistory = useCallback(
+    (entry: HistoryEntry) => {
+      setConfig(sanitizeConfig(entry.config));
+      setActivePresetId(entry.presetId ?? null);
+      showToast(`履歴「${entry.name}」を適用しました`);
+    },
+    [showToast]
+  );
 
   const handleOverwriteHistory = useCallback(
     (id: string) => {
-      setHistory((prev) => overwriteHistoryEntry(prev, id, config));
+      const presetName = PRESETS.find((p) => p.id === activePresetId)?.name;
+      setHistory((prev) => overwriteHistoryEntry(prev, id, config, activePresetId, presetName));
+      showToast('履歴スナップショットを上書き保存しました');
     },
-    [config]
+    [activePresetId, config, showToast]
   );
 
-  const handleDeleteHistory = useCallback((id: string) => {
-    setHistory((prev) => deleteHistoryEntry(prev, id));
-  }, []);
+  const handleDeleteHistory = useCallback(
+    (id: string) => {
+      setHistory((prev) => deleteHistoryEntry(prev, id));
+      showToast('履歴を1件削除しました');
+    },
+    [showToast]
+  );
 
-  const handleImportConfig = useCallback((cfg: RoadConfig) => {
-    setConfig(sanitizeConfig(cfg));
-    setActivePresetId(null);
-  }, []);
+  const handleImportConfig = useCallback(
+    (cfg: RoadConfig) => {
+      setConfig(sanitizeConfig(cfg));
+      setActivePresetId(null);
+      showToast('JSON設定を復元しました（欠損キーは初期値補完）');
+    },
+    [showToast]
+  );
 
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#111418]">
       <RoadCanvas
         config={config}
         onDragOffset={handleDragOffset}
+        onDragGuideOffset={handleDragGuideOffset}
         onDoubleTap={handleTogglePanel}
         onPointerActivity={revealPanel}
       />
@@ -207,13 +266,24 @@ export default function App() {
         </button>
       )}
 
+      {/* Action confirmation toast */}
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed top-4 left-4 z-40 rounded-lg border border-amber-400/45 bg-[#111418]/90 px-3.5 py-2 text-xs font-medium text-amber-200 shadow-lg backdrop-blur-md transition-opacity duration-200"
+        >
+          {toastMessage}
+        </div>
+      )}
+
       {/* Brief non-intrusive boot gesture hint */}
       <div
         className={`pointer-events-none fixed bottom-4 left-4 z-20 rounded-lg border border-white/10 bg-[#111418]/78 px-3 py-1.5 text-[11px] text-slate-300 backdrop-blur-md transition-opacity duration-500 ${
           hintVisible ? 'opacity-100' : 'opacity-0'
         }`}
       >
-        ダブルタップで設定開閉 · ドラッグで位置調整 · 5秒無操作で自動非表示
+        ガイド枠ドラッグで車位置移動 · 背景ドラッグで道路移動 · ダブルタップで設定開閉
       </div>
 
       <SettingsPanel

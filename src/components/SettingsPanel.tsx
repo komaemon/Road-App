@@ -197,6 +197,27 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         })}
       </div>
 
+      {/* One-tap Quick Preset Strip (accessible from every tab) */}
+      <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 border-b border-white/10 shrink-0">
+        {PRESETS.map((preset) => {
+          const active = activePresetId === preset.id;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => onApplyPreset(preset.id)}
+              className={`min-h-[30px] rounded-md px-2.5 text-[11px] font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                active
+                  ? 'border-amber-400/75 bg-amber-500/20 text-amber-300 font-semibold'
+                  : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/12 hover:text-white'
+              }`}
+            >
+              {preset.name}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Scrollable Control Body */}
       <div className="panel-scrollable safe-inset-panel flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
         {tab === 'drive' && (
@@ -266,7 +287,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               位置・角度を中央にリセット
             </button>
 
-            <SectionHeader title="車両位置ガイド枠" />
+            <SectionHeader title="車両位置ガイド枠（枠内ドラッグで移動可）" />
             <ToggleRow
               label="車両ガイドを表示"
               checked={config.showGuide}
@@ -274,6 +295,24 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             />
             {config.showGuide && (
               <>
+                <SliderNumberField
+                  label="ガイド横位置 (X)"
+                  value={Math.round(config.guideOffsetX)}
+                  min={-600}
+                  max={600}
+                  step={1}
+                  unit="px"
+                  onChange={(guideOffsetX) => onUpdate({ guideOffsetX })}
+                />
+                <SliderNumberField
+                  label="ガイド縦位置 (Y)"
+                  value={Math.round(config.guideOffsetY)}
+                  min={-600}
+                  max={600}
+                  step={1}
+                  unit="px"
+                  onChange={(guideOffsetY) => onUpdate({ guideOffsetY })}
+                />
                 <SliderNumberField
                   label="枠の長さ（前後）"
                   value={config.guideLength}
@@ -628,22 +667,22 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               })}
             </div>
 
-            <SectionHeader title={`履歴（直近${MAX_HISTORY}件・自動保持）`} />
-            <div className="flex items-center gap-1.5">
+            <SectionHeader title={`履歴（直近${MAX_HISTORY}件・FIFO保存）`} />
+            <div className="space-y-1.5">
               <input
                 type="text"
-                placeholder="名前（任意）"
+                placeholder="スナップショット名（任意）"
                 value={saveLabel}
                 onChange={(e) => setSaveLabel(e.target.value)}
-                className="min-w-0 flex-1 min-h-[38px] rounded-lg border border-white/12 bg-white/6 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400/80 focus:outline-none"
+                className="w-full min-h-[38px] rounded-lg border border-white/12 bg-white/6 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400/80 focus:outline-none"
               />
               <button
                 type="button"
                 onClick={handleSave}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-amber-500 px-3 text-xs font-semibold text-[#111418] hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
+                className="flex w-full min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 text-xs font-semibold text-[#111418] hover:bg-amber-400 transition-colors whitespace-nowrap"
               >
                 <Save className="h-3.5 w-3.5" />
-                保存
+                現在の設定を保存（{history.length}/{MAX_HISTORY}）
               </button>
             </div>
             <div className="space-y-1.5 pt-1">
@@ -655,34 +694,62 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 history.map((entry, idx) => (
                   <div
                     key={entry.id}
-                    className="rounded-lg border border-white/10 bg-white/4 px-3 py-2 space-y-1.5"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onApplyHistory(entry)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onApplyHistory(entry);
+                      }
+                    }}
+                    className="group cursor-pointer rounded-lg border border-white/10 bg-white/4 px-3 py-2 space-y-1.5 hover:border-amber-400/50 hover:bg-white/8 transition-colors"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-medium text-slate-100 truncate">
-                        {idx + 1}. {entry.name}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-slate-100 truncate">
+                          {idx + 1}. {entry.name}
+                        </span>
+                        {entry.presetName && (
+                          <span className="text-[10px] text-amber-300/90 whitespace-nowrap shrink-0">
+                            {entry.presetName}
+                          </span>
+                        )}
                       </div>
-                      <div className="font-mono-num text-[11px] text-slate-400">
-                        {entry.savedAt} · {entry.config.laneCount}車線 · {Math.round(entry.config.angleDeg)}°
+                      <div className="font-mono-num text-[11px] text-slate-400 truncate">
+                        {entry.savedAt} · {entry.config.laneCount}車線 · {Math.round(entry.config.speed)}px/s · {Math.round(entry.config.angleDeg)}°
+                      </div>
+                      <div className="font-mono-num text-[10px] text-slate-500">
+                        ガイド位置 X:{Math.round(entry.config.guideOffsetX)} / Y:{Math.round(entry.config.guideOffsetY)}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => onApplyHistory(entry)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onApplyHistory(entry);
+                        }}
                         className="flex-1 min-h-[32px] rounded-md bg-white/10 text-[11px] font-medium text-slate-100 hover:bg-amber-500 hover:text-[#111418] transition-colors"
                       >
                         適用
                       </button>
                       <button
                         type="button"
-                        onClick={() => onOverwriteHistory(entry.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOverwriteHistory(entry.id);
+                        }}
                         className="flex-1 min-h-[32px] rounded-md border border-white/12 text-[11px] text-slate-300 hover:bg-white/10 transition-colors"
                       >
                         上書き
                       </button>
                       <button
                         type="button"
-                        onClick={() => onDeleteHistory(entry.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteHistory(entry.id);
+                        }}
                         aria-label="履歴を削除"
                         className="inline-flex min-h-[32px] w-9 items-center justify-center rounded-md border border-white/12 text-slate-400 hover:border-red-400/50 hover:text-red-300 transition-colors"
                       >

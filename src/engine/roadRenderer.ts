@@ -620,7 +620,7 @@ export class RoadRenderer {
     }
   }
 
-  public render(cfg: RoadConfig): void {
+  public render(cfg: RoadConfig, isGuideActive = false): void {
     this.ensureTextures(cfg);
 
     const ctx = this.ctx;
@@ -959,12 +959,16 @@ export class RoadRenderer {
       }
     }
 
-    // 12. Vehicle Alignment Guide Frame & Center Axis (in same road frame!)
-    if (cfg.showGuide) {
-      this.drawVehicleGuide(ctx, cfg);
-    }
-
     ctx.restore(); // end road rotation/translation
+
+    // 12. Vehicle Alignment Guide Frame & Center Axis (positioned independently on screen)
+    if (cfg.showGuide) {
+      ctx.save();
+      ctx.translate(w * 0.5 + cfg.guideOffsetX, h * 0.5 + cfg.guideOffsetY);
+      ctx.rotate(rad);
+      this.drawVehicleGuide(ctx, cfg, isGuideActive);
+      ctx.restore();
+    }
 
     // 13. Subtle Screen-Space Vignette for studio tabletop framing
     if (cfg.vignetteIntensity > 0.01) {
@@ -1072,19 +1076,27 @@ export class RoadRenderer {
     }
   }
 
-  private drawVehicleGuide(ctx: CanvasRenderingContext2D, cfg: RoadConfig): void {
+  private drawVehicleGuide(ctx: CanvasRenderingContext2D, cfg: RoadConfig, isActive = false): void {
     const gl = cfg.guideLength;
     const gw = cfg.guideWidth;
     const hl = gl * 0.5;
     const hw = gw * 0.5;
 
     ctx.save();
-    ctx.globalAlpha = cfg.guideOpacity;
+    ctx.globalAlpha = isActive ? Math.min(1, cfg.guideOpacity + 0.24) : cfg.guideOpacity;
     ctx.strokeStyle = cfg.guideColor;
     ctx.fillStyle = cfg.guideColor;
 
+    // Subtle translucent fill while hovered or dragged
+    if (isActive) {
+      ctx.save();
+      ctx.globalAlpha = 0.08;
+      ctx.fillRect(-hl, -hw, gl, gw);
+      ctx.restore();
+    }
+
     // Fine outer dashed box
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = isActive ? 2 : 1.5;
     ctx.setLineDash([8, 6]);
     ctx.strokeRect(-hl, -hw, gl, gw);
     ctx.setLineDash([]);
