@@ -1,0 +1,6 @@
+{
+  "name": "Road Display",
+  "description": "ミニカー・車模型展示向けの真上90度俯瞰スクロール道路ディスプレイアプリ（iPad Pro / PWA対応）",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,754 @@
+import React, { useState } from 'react';
+import {
+  Check,
+  Copy,
+  Crosshair,
+  Pause,
+  Play,
+  RotateCcw,
+  Save,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  APP_VERSION,
+  CenterLineType,
+  HistoryEntry,
+  MAX_HISTORY,
+  PRESETS,
+  RoadConfig,
+  ShoulderStyle,
+  VergeTheme,
+  sanitizeConfig,
+} from '../types/road';
+import {
+  ColorRow,
+  SectionHeader,
+  SegmentedControl,
+  SliderNumberField,
+  ToggleRow,
+} from './ControlFields';
+import { PWAInstallButton } from './PWAInstallButton';
+
+type TabKey = 'drive' | 'road' | 'surface' | 'preset';
+
+interface SettingsPanelProps {
+  visible: boolean;
+  config: RoadConfig;
+  activePresetId: string | null;
+  history: HistoryEntry[];
+  wakeLockActive: boolean;
+  onUpdate: (patch: Partial<RoadConfig>) => void;
+  onResetPosition: () => void;
+  onResetDefaults: () => void;
+  onApplyPreset: (id: string) => void;
+  onSaveHistory: (customName?: string) => void;
+  onApplyHistory: (entry: HistoryEntry) => void;
+  onOverwriteHistory: (id: string) => void;
+  onDeleteHistory: (id: string) => void;
+  onImportConfig: (cfg: RoadConfig) => void;
+  onClose: () => void;
+  onUserInteract: () => void;
+  onPauseAutoHide: (paused: boolean) => void;
+}
+
+export const SettingsPanel: React.FC<SettingsPanelProps> = ({
+  visible,
+  config,
+  activePresetId,
+  history,
+  wakeLockActive,
+  onUpdate,
+  onResetPosition,
+  onResetDefaults,
+  onApplyPreset,
+  onSaveHistory,
+  onApplyHistory,
+  onOverwriteHistory,
+  onDeleteHistory,
+  onImportConfig,
+  onClose,
+  onUserInteract,
+  onPauseAutoHide,
+}) => {
+  const [tab, setTab] = useState<TabKey>('drive');
+  const [saveLabel, setSaveLabel] = useState('');
+  const [jsonText, setJsonText] = useState('');
+  const [jsonStatus, setJsonStatus] = useState<{ kind: 'ok' | 'err'; message: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const handleCopyJson = async () => {
+    const serialized = JSON.stringify(config, null, 2);
+    setJsonText(serialized);
+    try {
+      await navigator.clipboard.writeText(serialized);
+      setCopied(true);
+      setJsonStatus({ kind: 'ok', message: '現在の設定JSONをコピーしました。' });
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setJsonStatus({ kind: 'ok', message: '下の欄に出力しました。手動でコピーしてください。' });
+    }
+  };
+
+  const handleImportJson = () => {
+    const trimmed = jsonText.trim();
+    if (!trimmed) {
+      setJsonStatus({ kind: 'err', message: 'JSON文字列を貼り付けてください。' });
+      return;
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('JSON object required');
+      }
+      const merged = sanitizeConfig(parsed);
+      onImportConfig(merged);
+      setJsonStatus({ kind: 'ok', message: '設定を復元しました（欠損項目は初期値で補完）。' });
+    } catch {
+      setJsonStatus({ kind: 'err', message: 'JSONの形式が正しくありません。' });
+    }
+  };
+
+  const handleSave = () => {
+    onSaveHistory(saveLabel);
+    setSaveLabel('');
+  };
+
+  return (
+    <aside
+      aria-label="Road Display 設定パネル"
+      onPointerDown={onUserInteract}
+      onPointerMove={onUserInteract}
+      onWheel={onUserInteract}
+      onFocusCapture={() => onPauseAutoHide(true)}
+      onBlurCapture={() => onPauseAutoHide(false)}
+      className={`fixed z-30 flex flex-col border border-white/12 bg-[#111418]/86 text-slate-100 shadow-2xl backdrop-blur-xl transition-all duration-200 ease-out
+        inset-x-0 bottom-0 max-h-[72vh] rounded-t-2xl
+        md:inset-x-auto md:top-3 md:right-3 md:bottom-3 md:max-h-none md:w-[356px] md:rounded-xl
+        ${
+          visible
+            ? 'translate-y-0 md:translate-x-0 opacity-100 pointer-events-auto'
+            : 'translate-y-full md:translate-y-0 md:translate-x-[calc(100%+20px)] opacity-0 pointer-events-none'
+        }`}
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 px-4 pt-3.5 pb-2.5 border-b border-white/10 shrink-0">
+        <div className="min-w-0">
+          <div className="flex items-baseline gap-2">
+            <h1 className="font-display text-sm font-bold tracking-tight text-white whitespace-nowrap">
+              Road Display
+            </h1>
+            <span className="font-mono-num text-[11px] text-slate-400">{APP_VERSION}</span>
+          </div>
+          <p className="text-[11px] text-slate-400 whitespace-nowrap truncate">
+            {wakeLockActive ? 'スリープ防止中' : 'タッチ操作で自動復帰'}
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onUpdate({ isPlaying: !config.isPlaying })}
+            title={config.isPlaying ? '一時停止' : '再生'}
+            className={`inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
+              config.isPlaying
+                ? 'border-white/12 bg-white/8 text-slate-100 hover:bg-white/14'
+                : 'border-amber-400/50 bg-amber-500 text-[#111418]'
+            }`}
+          >
+            {config.isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="パネルを閉じる"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-white/12 bg-white/6 text-slate-300 hover:bg-white/14 hover:text-white transition-colors"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Category Tabs */}
+      <div className="grid grid-cols-4 gap-1 px-3 py-2 border-b border-white/10 shrink-0">
+        {(
+          [
+            { key: 'drive', label: '走行' },
+            { key: 'road', label: '道路' },
+            { key: 'surface', label: '質感' },
+            { key: 'preset', label: '保存' },
+          ] as Array<{ key: TabKey; label: string }>
+        ).map((item) => {
+          const active = tab === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setTab(item.key)}
+              className={`min-h-[38px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-amber-500 text-[#111418] font-semibold'
+                  : 'bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Scrollable Control Body */}
+      <div className="panel-scrollable safe-inset-panel flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+        {tab === 'drive' && (
+          <>
+            <SectionHeader title="走行・向き（左向きが 0°）" />
+            <SliderNumberField
+              label="車速"
+              value={config.speed}
+              min={0}
+              max={1800}
+              step={10}
+              unit="px/s"
+              onChange={(speed) => onUpdate({ speed })}
+            />
+            <SliderNumberField
+              label="進行方向"
+              hint="0° = 左"
+              value={config.angleDeg}
+              min={-180}
+              max={180}
+              step={1}
+              unit="°"
+              onChange={(angleDeg) => onUpdate({ angleDeg })}
+            />
+            <div className="flex items-center gap-1.5 pt-0.5">
+              {[-90, 0, 90, 180].map((deg) => (
+                <button
+                  key={deg}
+                  type="button"
+                  onClick={() => onUpdate({ angleDeg: deg })}
+                  className={`flex-1 min-h-[32px] rounded-md font-mono-num text-[11px] border transition-colors ${
+                    Math.round(config.angleDeg) === deg
+                      ? 'border-amber-400/60 bg-amber-500/20 text-amber-300'
+                      : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {deg === 0 ? '0° 左' : `${deg > 0 ? '+' : ''}${deg}°`}
+                </button>
+              ))}
+            </div>
+
+            <SectionHeader title="表示位置（背景ドラッグで移動可）" />
+            <SliderNumberField
+              label="横位置 (X)"
+              value={Math.round(config.offsetX)}
+              min={-600}
+              max={600}
+              step={1}
+              unit="px"
+              onChange={(offsetX) => onUpdate({ offsetX })}
+            />
+            <SliderNumberField
+              label="縦位置 (Y)"
+              value={Math.round(config.offsetY)}
+              min={-600}
+              max={600}
+              step={1}
+              unit="px"
+              onChange={(offsetY) => onUpdate({ offsetY })}
+            />
+            <button
+              type="button"
+              onClick={onResetPosition}
+              className="flex w-full min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-white/12 bg-white/6 text-xs font-medium text-slate-200 hover:bg-white/12 transition-colors"
+            >
+              <Crosshair className="h-3.5 w-3.5" />
+              位置・角度を中央にリセット
+            </button>
+
+            <SectionHeader title="車両位置ガイド枠" />
+            <ToggleRow
+              label="車両ガイドを表示"
+              checked={config.showGuide}
+              onChange={(showGuide) => onUpdate({ showGuide })}
+            />
+            {config.showGuide && (
+              <>
+                <SliderNumberField
+                  label="枠の長さ（前後）"
+                  value={config.guideLength}
+                  min={80}
+                  max={720}
+                  step={2}
+                  unit="px"
+                  onChange={(guideLength) => onUpdate({ guideLength })}
+                />
+                <SliderNumberField
+                  label="枠の幅（左右）"
+                  value={config.guideWidth}
+                  min={40}
+                  max={360}
+                  step={2}
+                  unit="px"
+                  onChange={(guideWidth) => onUpdate({ guideWidth })}
+                />
+                <SliderNumberField
+                  label="ガイド透明度"
+                  value={config.guideOpacity}
+                  min={0.1}
+                  max={1}
+                  step={0.05}
+                  onChange={(guideOpacity) => onUpdate({ guideOpacity })}
+                />
+                <ColorRow
+                  label="ガイド色"
+                  value={config.guideColor}
+                  presets={['#eab308', '#f8fafc', '#22d3ee', '#fb7185']}
+                  onChange={(guideColor) => onUpdate({ guideColor })}
+                />
+              </>
+            )}
+
+            <SectionHeader title="走行感演出" />
+            <SliderNumberField
+              label="速度線・ストリーク"
+              value={config.motionStreaksIntensity}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(motionStreaksIntensity) => onUpdate({ motionStreaksIntensity })}
+            />
+            <SliderNumberField
+              label="周辺ビネット"
+              value={config.vignetteIntensity}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(vignetteIntensity) => onUpdate({ vignetteIntensity })}
+            />
+          </>
+        )}
+
+        {tab === 'road' && (
+          <>
+            <SectionHeader title="車線・道路構造" />
+            <SegmentedControl<1 | 2 | 3 | 4>
+              label="車線数"
+              value={config.laneCount}
+              options={[
+                { value: 1, label: '1車線' },
+                { value: 2, label: '2車線' },
+                { value: 3, label: '3車線' },
+                { value: 4, label: '4車線' },
+              ]}
+              onChange={(laneCount) => onUpdate({ laneCount })}
+            />
+            <SliderNumberField
+              label="道路幅"
+              value={config.roadWidth}
+              min={180}
+              max={1200}
+              step={10}
+              unit="px"
+              onChange={(roadWidth) => onUpdate({ roadWidth })}
+            />
+            <SegmentedControl<ShoulderStyle>
+              label="路肩構造"
+              value={config.shoulderStyle}
+              options={[
+                { value: 'none', label: 'なし' },
+                { value: 'curb', label: '縁石' },
+                { value: 'guardrail', label: 'レール' },
+                { value: 'both', label: '両方' },
+              ]}
+              onChange={(shoulderStyle) => onUpdate({ shoulderStyle })}
+            />
+            <SegmentedControl<VergeTheme>
+              label="路外背景"
+              value={config.vergeTheme}
+              options={[
+                { value: 'asphalt_shoulder', label: '路肩舗装' },
+                { value: 'grass_gravel', label: '砂利草地' },
+                { value: 'mountain', label: '山道' },
+                { value: 'sidewalk', label: '歩道' },
+              ]}
+              onChange={(vergeTheme) => onUpdate({ vergeTheme })}
+            />
+
+            <SectionHeader title="中央線・車線破線" />
+            <SegmentedControl<CenterLineType>
+              label="中央線タイプ"
+              value={config.centerLineType}
+              options={[
+                { value: 'dashed', label: '破線' },
+                { value: 'solid', label: '実線' },
+                { value: 'double_yellow', label: '二重黄' },
+                { value: 'none', label: 'なし' },
+              ]}
+              onChange={(centerLineType) => onUpdate({ centerLineType })}
+            />
+            <SliderNumberField
+              label="中央線の太さ"
+              value={config.centerLineWidth}
+              min={2}
+              max={24}
+              step={1}
+              unit="px"
+              onChange={(centerLineWidth) => onUpdate({ centerLineWidth })}
+            />
+            <ColorRow
+              label="中央線の色"
+              value={config.centerLineColor}
+              presets={['#eceff3', '#eab308', '#f59e0b', '#cbd5e1']}
+              onChange={(centerLineColor) => onUpdate({ centerLineColor })}
+            />
+            <SliderNumberField
+              label="破線の長さ"
+              value={config.dashLength}
+              min={20}
+              max={320}
+              step={5}
+              unit="px"
+              onChange={(dashLength) =>
+                onUpdate({
+                  dashLength,
+                  dashPitch: Math.max(config.dashPitch, dashLength + 24),
+                })
+              }
+            />
+            <SliderNumberField
+              label="破線ピッチ"
+              value={config.dashPitch}
+              min={60}
+              max={640}
+              step={10}
+              unit="px"
+              onChange={(dashPitch) =>
+                onUpdate({ dashPitch: Math.max(dashPitch, config.dashLength + 24) })
+              }
+            />
+
+            <SectionHeader title="外側白線（路側帯）" />
+            <ToggleRow
+              label="外側ラインを表示"
+              checked={config.edgeLineEnabled}
+              onChange={(edgeLineEnabled) => onUpdate({ edgeLineEnabled })}
+            />
+            {config.edgeLineEnabled && (
+              <>
+                <SliderNumberField
+                  label="外側線の太さ"
+                  value={config.edgeLineWidth}
+                  min={2}
+                  max={24}
+                  step={1}
+                  unit="px"
+                  onChange={(edgeLineWidth) => onUpdate({ edgeLineWidth })}
+                />
+                <ColorRow
+                  label="外側線の色"
+                  value={config.edgeLineColor}
+                  presets={['#eceff3', '#d1d5db', '#eab308', '#f8fafc']}
+                  onChange={(edgeLineColor) => onUpdate({ edgeLineColor })}
+                />
+              </>
+            )}
+
+            <SectionHeader title="横断歩道" />
+            <ToggleRow
+              label="横断歩道を周期表示"
+              checked={config.showCrosswalk}
+              onChange={(showCrosswalk) => onUpdate({ showCrosswalk })}
+            />
+            {config.showCrosswalk && (
+              <>
+                <SliderNumberField
+                  label="出現間隔"
+                  value={config.crosswalkInterval}
+                  min={500}
+                  max={3600}
+                  step={50}
+                  unit="px"
+                  onChange={(crosswalkInterval) => onUpdate({ crosswalkInterval })}
+                />
+                <SliderNumberField
+                  label="横断帯の長さ"
+                  value={config.crosswalkWidth}
+                  min={80}
+                  max={360}
+                  step={10}
+                  unit="px"
+                  onChange={(crosswalkWidth) => onUpdate({ crosswalkWidth })}
+                />
+              </>
+            )}
+          </>
+        )}
+
+        {tab === 'surface' && (
+          <>
+            <SectionHeader title="アスファルト質感" />
+            <SliderNumberField
+              label="粒の粗さ"
+              value={config.asphaltRoughness}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(asphaltRoughness) => onUpdate({ asphaltRoughness })}
+            />
+            <SliderNumberField
+              label="色ムラ"
+              value={config.asphaltMottle}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(asphaltMottle) => onUpdate({ asphaltMottle })}
+            />
+            <SliderNumberField
+              label="明度"
+              value={config.asphaltBrightness}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(asphaltBrightness) => onUpdate({ asphaltBrightness })}
+            />
+            <SliderNumberField
+              label="ウェット艶・反射"
+              value={config.wetness}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(wetness) => onUpdate({ wetness })}
+            />
+
+            <SectionHeader title="劣化・継ぎ目・補修" />
+            <SliderNumberField
+              label="ひび割れ頻度"
+              value={config.crackFrequency}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(crackFrequency) => onUpdate({ crackFrequency })}
+            />
+            <SliderNumberField
+              label="パッチ補修頻度"
+              value={config.patchFrequency}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(patchFrequency) => onUpdate({ patchFrequency })}
+            />
+            <ToggleRow
+              label="横断継ぎ目（目地）"
+              checked={config.showJoints}
+              onChange={(showJoints) => onUpdate({ showJoints })}
+            />
+            {config.showJoints && (
+              <>
+                <SliderNumberField
+                  label="継ぎ目間隔"
+                  value={config.jointInterval}
+                  min={180}
+                  max={1000}
+                  step={20}
+                  unit="px"
+                  onChange={(jointInterval) => onUpdate({ jointInterval })}
+                />
+                <SliderNumberField
+                  label="継ぎ目の濃さ"
+                  value={config.jointOpacity}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  onChange={(jointOpacity) => onUpdate({ jointOpacity })}
+                />
+              </>
+            )}
+
+            <SectionHeader title="ウェザリング" />
+            <SliderNumberField
+              label="タイヤ痕"
+              value={config.tireTrackIntensity}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(tireTrackIntensity) => onUpdate({ tireTrackIntensity })}
+            />
+            <SliderNumberField
+              label="オイル染み"
+              value={config.oilStainIntensity}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(oilStainIntensity) => onUpdate({ oilStainIntensity })}
+            />
+            <SliderNumberField
+              label="落ち葉・砂埃"
+              value={config.debrisIntensity}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(debrisIntensity) => onUpdate({ debrisIntensity })}
+            />
+            <SliderNumberField
+              label="白線の擦れ具合"
+              value={config.markingWear}
+              min={0}
+              max={1}
+              step={0.02}
+              onChange={(markingWear) => onUpdate({ markingWear })}
+            />
+          </>
+        )}
+
+        {tab === 'preset' && (
+          <>
+            <SectionHeader title="プリセット" />
+            <div className="space-y-1.5">
+              {PRESETS.map((preset) => {
+                const active = activePresetId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => onApplyPreset(preset.id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                      active
+                        ? 'border-amber-400/70 bg-amber-500/14 text-white'
+                        : 'border-white/10 bg-white/4 text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold truncate">{preset.name}</div>
+                      <div className="text-[11px] text-slate-400 truncate">{preset.subtitle}</div>
+                    </div>
+                    {active && <Check className="h-4 w-4 text-amber-400 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            <SectionHeader title={`履歴（直近${MAX_HISTORY}件・自動保持）`} />
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                placeholder="名前（任意）"
+                value={saveLabel}
+                onChange={(e) => setSaveLabel(e.target.value)}
+                className="min-w-0 flex-1 min-h-[38px] rounded-lg border border-white/12 bg-white/6 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400/80 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleSave}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-amber-500 px-3 text-xs font-semibold text-[#111418] hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Save className="h-3.5 w-3.5" />
+                保存
+              </button>
+            </div>
+            <div className="space-y-1.5 pt-1">
+              {history.length === 0 ? (
+                <p className="py-2 text-center text-[11px] text-slate-400">
+                  まだ保存された履歴はありません。
+                </p>
+              ) : (
+                history.map((entry, idx) => (
+                  <div
+                    key={entry.id}
+                    className="rounded-lg border border-white/10 bg-white/4 px-3 py-2 space-y-1.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-slate-100 truncate">
+                        {idx + 1}. {entry.name}
+                      </div>
+                      <div className="font-mono-num text-[11px] text-slate-400">
+                        {entry.savedAt} · {entry.config.laneCount}車線 · {Math.round(entry.config.angleDeg)}°
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onApplyHistory(entry)}
+                        className="flex-1 min-h-[32px] rounded-md bg-white/10 text-[11px] font-medium text-slate-100 hover:bg-amber-500 hover:text-[#111418] transition-colors"
+                      >
+                        適用
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOverwriteHistory(entry.id)}
+                        className="flex-1 min-h-[32px] rounded-md border border-white/12 text-[11px] text-slate-300 hover:bg-white/10 transition-colors"
+                      >
+                        上書き
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteHistory(entry.id)}
+                        aria-label="履歴を削除"
+                        className="inline-flex min-h-[32px] w-9 items-center justify-center rounded-md border border-white/12 text-slate-400 hover:border-red-400/50 hover:text-red-300 transition-colors"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onResetDefaults}
+              className="flex w-full min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-white/12 bg-white/5 text-xs font-medium text-slate-300 hover:bg-white/12 hover:text-white transition-colors"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              デフォルトに戻す（履歴は保持）
+            </button>
+
+            <SectionHeader title="JSON入出力（コピー＆貼り付け復元）" />
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleCopyJson}
+                className="flex-1 inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-white/12 bg-white/6 text-xs font-medium text-slate-200 hover:bg-white/12 transition-colors"
+              >
+                {copied ? <Check className="h-3.5 w-3.5 text-amber-400" /> : <Copy className="h-3.5 w-3.5" />}
+                {copied ? 'コピーしました' : 'JSONコピー'}
+              </button>
+              <button
+                type="button"
+                onClick={handleImportJson}
+                className="flex-1 inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg bg-white/12 text-xs font-medium text-white hover:bg-amber-500 hover:text-[#111418] transition-colors"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                貼り付け復元
+              </button>
+            </div>
+            <textarea
+              rows={4}
+              value={jsonText}
+              onChange={(e) => setJsonText(e.target.value)}
+              placeholder='ここにJSONを貼り付けて「貼り付け復元」を押してください（欠損キーは初期値で補完）'
+              className="font-mono-num w-full rounded-lg border border-white/12 bg-black/35 p-2.5 text-[11px] leading-relaxed text-slate-200 placeholder:text-slate-500 focus:border-amber-400/80 focus:outline-none"
+            />
+            {jsonStatus && (
+              <p
+                className={`text-[11px] ${
+                  jsonStatus.kind === 'ok' ? 'text-amber-300' : 'text-rose-300'
+                }`}
+              >
+                {jsonStatus.message}
+              </p>
+            )}
+
+            <SectionHeader title="アプリ情報 / PWAインストール" />
+            <div className="flex items-center justify-between gap-2 pb-1">
+              <span className="font-mono-num text-[11px] text-slate-400">
+                Road Display {APP_VERSION} · DPR上限 1.5
+              </span>
+              <PWAInstallButton />
+            </div>
+          </>
+        )}
+      </div>
+    </aside>
+  );
+};
