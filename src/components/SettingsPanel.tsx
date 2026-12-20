@@ -340,7 +340,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               位置・角度・ズームを中央にリセット
             </button>
 
-            <SectionHeader title="車両位置ガイド枠（枠内ドラッグで移動可）" />
+            <SectionHeader title="車両位置ガイド枠（枠内移動・角ドラッグでサイズ変更）" />
             <ToggleRow
               label="車両ガイドを表示"
               checked={config.showGuide}
@@ -411,7 +411,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </>
             )}
 
-            <SectionHeader title="走行跡（ガイド連動：雨しぶき・雪の轍）" />
+            <SectionHeader title="走行跡（天候連動・自動切替）" />
             <ToggleRow
               label="走行跡を表示"
               checked={config.showVehicleTrail}
@@ -419,8 +419,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
             />
             {config.showVehicleTrail && (
               <SliderNumberField
-                label="走行跡の強さ"
-                hint="雨／雪／積雪時に追従"
+                label="走行跡の濃度"
+                hint={
+                  config.weatherMode === 'rain'
+                    ? '雨：水しぶき・波紋'
+                    : config.weatherMode === 'snow'
+                    ? '雪：轍・粉雪'
+                    : config.weatherMode === 'cloudy'
+                    ? '曇り：薄いゴム跡・影'
+                    : '晴れ：表示なし'
+                }
                 value={config.trailIntensity}
                 min={0}
                 max={1}
@@ -795,50 +803,42 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
         {tab === 'weather' && (
           <>
-            <SectionHeader title="天候演出（雨・雪・みぞれ）" />
+            <SectionHeader title="天候演出（晴れ・曇り・雨・雪）" />
             <SegmentedControl<WeatherMode>
               label="天候モード"
               value={config.weatherMode}
               options={[
-                { value: 'none', label: 'なし' },
+                { value: 'sunny', label: '晴れ' },
+                { value: 'cloudy', label: '曇り' },
                 { value: 'rain', label: '雨' },
                 { value: 'snow', label: '雪' },
-                { value: 'sleet', label: 'みぞれ' },
               ]}
               onChange={(weatherMode) => {
                 const patch: Partial<RoadConfig> = { weatherMode };
-                if (weatherMode === 'rain' && config.rainAmount <= 0.01) {
-                  patch.rainAmount = 0.55;
-                } else if (weatherMode === 'snow' && config.snowAmount <= 0.01) {
-                  patch.snowAmount = 0.55;
-                } else if (weatherMode === 'sleet') {
-                  if (config.rainAmount <= 0.01) patch.rainAmount = 0.45;
-                  if (config.snowAmount <= 0.01) patch.snowAmount = 0.45;
+                if ((weatherMode === 'rain' || weatherMode === 'snow') && config.precipitation <= 0.01) {
+                  patch.precipitation = 0.55;
                 }
                 onUpdate(patch);
               }}
             />
             <SliderNumberField
-              label="雨量"
-              hint="波紋・水しぶき"
-              value={config.rainAmount}
+              label="降水量"
+              hint={
+                config.weatherMode === 'snow'
+                  ? '降雪量として反映'
+                  : config.weatherMode === 'rain'
+                  ? '雨量として反映'
+                  : '雨・雪モードで反映'
+              }
+              value={config.precipitation}
               min={0}
               max={1}
               step={0.02}
-              onChange={(rainAmount) => onUpdate({ rainAmount })}
-            />
-            <SliderNumberField
-              label="降雪量"
-              hint="漂う雪粒"
-              value={config.snowAmount}
-              min={0}
-              max={1}
-              step={0.02}
-              onChange={(snowAmount) => onUpdate({ snowAmount })}
+              onChange={(precipitation) => onUpdate({ precipitation })}
             />
             <SliderNumberField
               label="積雪量（連動）"
-              hint="最大で全面真っ白"
+              hint={config.weatherMode === 'rain' ? '雨モード時は非表示' : '最大で全面真っ白'}
               value={config.snowAccumulation}
               min={0}
               max={1}
@@ -1144,9 +1144,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                           ? '雨'
                           : entry.config.weatherMode === 'snow'
                           ? '雪'
-                          : entry.config.weatherMode === 'sleet'
-                          ? 'みぞれ'
-                          : '晴'}{' '}
+                          : entry.config.weatherMode === 'cloudy'
+                          ? '曇り'
+                          : '晴れ'}{' '}
                         · 樹:{entry.config.showTrees ? 'ON' : 'OFF'}/植:{entry.config.showShrubs ? 'ON' : 'OFF'}/電:{entry.config.showUtilities ? 'ON' : 'OFF'}
                       </div>
                     </div>

@@ -1,11 +1,11 @@
-export const APP_VERSION = 'v2.0';
+export const APP_VERSION = 'v2.1';
 export const MAX_HISTORY = 5;
 
 export type CenterLineType = 'solid' | 'dashed' | 'double_yellow' | 'none';
 export type ShoulderStyle = 'none' | 'curb' | 'guardrail' | 'both';
 export type VergeTheme = 'asphalt_shoulder' | 'grass_gravel' | 'mountain' | 'sidewalk';
 export type PuddleTone = 'sky' | 'overcast' | 'streetlight';
-export type WeatherMode = 'none' | 'rain' | 'snow' | 'sleet';
+export type WeatherMode = 'sunny' | 'cloudy' | 'rain' | 'snow';
 
 export interface RoadConfig {
   // Drive & Orientation
@@ -84,10 +84,9 @@ export interface RoadConfig {
   sunColor: string; // #rrggbb
   sunAngleDeg: number; // -180 .. +180 (azimuth, 0 = Left)
 
-  // Weather Effects & Snow Accumulation
+  // Weather Effects & Snow Accumulation (unified precipitation slider)
   weatherMode: WeatherMode;
-  rainAmount: number; // 0 .. 1
-  snowAmount: number; // 0 .. 1
+  precipitation: number; // 0 .. 1 (rain rate in 'rain' mode, snow rate in 'snow' mode)
   snowAccumulation: number; // 0 .. 1 (1.0 = thick near-white blanket across road, markings, puddles & shoulders)
 
   // Roadside Structures (trees, shrubs, utility poles / cabinets / lamps)
@@ -188,9 +187,8 @@ export const DEFAULT_CONFIG: RoadConfig = {
   sunColor: '#fff8eb',
   sunAngleDeg: -45,
 
-  weatherMode: 'none',
-  rainAmount: 0.0,
-  snowAmount: 0.0,
+  weatherMode: 'sunny',
+  precipitation: 0.0,
   snowAccumulation: 0.0,
 
   roadsideOffset: 46,
@@ -335,8 +333,8 @@ export const PRESETS: RoadPreset[] = [
       sunColor: '#cbd5e1',
       sunAngleDeg: -60,
       weatherMode: 'rain',
-      rainAmount: 0.45,
-      snowAmount: 0.0,
+      precipitation: 0.45,
+      snowAccumulation: 0.0,
     },
   },
   {
@@ -388,9 +386,9 @@ export const PRESETS: RoadPreset[] = [
       sunIntensity: 0.85,
       sunColor: '#f5c16c',
       sunAngleDeg: 135,
-      weatherMode: 'none',
-      rainAmount: 0.0,
-      snowAmount: 0.0,
+      weatherMode: 'cloudy',
+      precipitation: 0.0,
+      snowAccumulation: 0.0,
     },
   },
   {
@@ -491,11 +489,36 @@ export function sanitizeConfig(raw: unknown): RoadConfig {
       ? puddleToneRaw
       : d.puddleTone;
 
+  // Map both v2.1 weatherMode and legacy v1.x/v2.0 values ('none', 'sleet')
   const weatherRaw = src.weatherMode;
-  const weatherMode: WeatherMode =
-    weatherRaw === 'none' || weatherRaw === 'rain' || weatherRaw === 'snow' || weatherRaw === 'sleet'
-      ? weatherRaw
-      : d.weatherMode;
+  const legacyRain = asNum(src.rainAmount, 0, 0, 1);
+  const legacySnow = asNum(src.snowAmount, 0, 0, 1);
+  let weatherMode: WeatherMode = d.weatherMode;
+  if (
+    weatherRaw === 'sunny' ||
+    weatherRaw === 'cloudy' ||
+    weatherRaw === 'rain' ||
+    weatherRaw === 'snow'
+  ) {
+    weatherMode = weatherRaw;
+  } else if (weatherRaw === 'none') {
+    weatherMode = 'sunny';
+  } else if (weatherRaw === 'sleet') {
+    weatherMode = legacyRain > legacySnow ? 'rain' : 'snow';
+  }
+
+  // Derive unified precipitation from legacy rainAmount/snowAmount when missing
+  let precipitationFallback = d.precipitation;
+  if (src.precipitation === undefined) {
+    if (weatherMode === 'rain' && src.rainAmount !== undefined) {
+      precipitationFallback = legacyRain;
+    } else if (weatherMode === 'snow' && src.snowAmount !== undefined) {
+      precipitationFallback = legacySnow;
+    } else if (src.rainAmount !== undefined || src.snowAmount !== undefined) {
+      precipitationFallback = Math.max(legacyRain, legacySnow);
+    }
+  }
+  const precipitation = asNum(src.precipitation, precipitationFallback, 0, 1);
 
   const dashLength = asNum(src.dashLength, d.dashLength, 20, 400);
   const dashPitch = Math.max(dashLength + 24, asNum(src.dashPitch, d.dashPitch, 60, 800));
@@ -569,8 +592,7 @@ export function sanitizeConfig(raw: unknown): RoadConfig {
     sunAngleDeg: asNum(src.sunAngleDeg, d.sunAngleDeg, -180, 180),
 
     weatherMode,
-    rainAmount: asNum(src.rainAmount, d.rainAmount, 0, 1),
-    snowAmount: asNum(src.snowAmount, d.snowAmount, 0, 1),
+    precipitation,
     snowAccumulation: asNum(src.snowAccumulation, d.snowAccumulation, 0, 1),
 
     roadsideOffset: asNum(src.roadsideOffset, d.roadsideOffset, 0, 220),

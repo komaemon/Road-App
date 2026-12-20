@@ -153,7 +153,7 @@ export default function App() {
     [clearHideTimer, panelVisible, scheduleAutoHide]
   );
 
-  // Initial 5s auto-hide + brief subtle hint fade
+  // Initial 20s auto-hide + brief subtle hint fade
   useEffect(() => {
     scheduleAutoHide();
     const hintTimer = window.setTimeout(() => setHintVisible(false), 3800);
@@ -213,6 +213,14 @@ export default function App() {
       ...prev,
       guideOffsetX: Math.max(-1000, Math.min(1000, prev.guideOffsetX + dx)),
       guideOffsetY: Math.max(-1000, Math.min(1000, prev.guideOffsetY + dy)),
+    }));
+  }, []);
+
+  const handleResizeGuide = useCallback((guideLength: number, guideWidth: number) => {
+    setConfig((prev) => ({
+      ...prev,
+      guideLength: Math.max(80, Math.min(720, Math.round(guideLength))),
+      guideWidth: Math.max(40, Math.min(360, Math.round(guideWidth))),
     }));
   }, []);
 
@@ -323,6 +331,7 @@ export default function App() {
         config={config}
         onDragOffset={handleDragOffset}
         onDragGuideOffset={handleDragGuideOffset}
+        onResizeGuide={handleResizeGuide}
         onZoomChange={handleZoomChange}
         onDoubleTap={handleTogglePanel}
         onPointerActivity={revealPanel}
@@ -357,7 +366,7 @@ export default function App() {
           hintVisible ? 'opacity-100' : 'opacity-0'
         }`}
       >
-        ガイド枠ドラッグで車位置移動 · 背景ドラッグで道路移動 · ホイール／ピンチでズーム · ダブルタップで設定開閉
+        ガイド枠ドラッグで移動 · 角ドラッグでサイズ変更 · 背景ドラッグで道路移動 · ホイール／ピンチでズーム · ダブルタップで設定開閉
       </div>
 
       <SettingsPanel

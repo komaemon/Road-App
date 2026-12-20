@@ -142,6 +142,7 @@ interface CachedTextures {
   puddleReflectCanvas: HTMLCanvasElement;
 
   snowCanvas: HTMLCanvasElement;
+  zincCanvas: HTMLCanvasElement;
 }
 
 const ASPHALT_SIZE = 512;
@@ -210,13 +211,18 @@ function buildAsphaltTile(roughness: number, mottle: number, brightness: number)
   const quartzChance = 0.015 + roughness * 0.065;
   const basaltChance = 0.02 + roughness * 0.08;
 
+  // Height field for subtle directional micro-normal relief on tarmac aggregate
+  const heightField = new Float32Array(ASPHALT_SIZE * ASPHALT_SIZE);
+  const rgbBase = new Float32Array(ASPHALT_SIZE * ASPHALT_SIZE * 3);
+
   for (let y = 0; y < ASPHALT_SIZE; y++) {
     const v = y / ASPHALT_SIZE;
     for (let x = 0; x < ASPHALT_SIZE; x++) {
       const u = x / ASPHALT_SIZE;
+      const pIdx = y * ASPHALT_SIZE + x;
 
       // Multi-octave bitumen mottling
-      const m = (nLow(u, v) - 0.5) * 0.6 + (nMid(u, v) - 0.5) * 0.28 + (nHigh(u, v) - 0.5) * 0.12;
+      const m = (nLow(u, v) - 0.5) * 0.62 + (nMid(u, v) - 0.5) * 0.26 + (nHigh(u, v) - 0.5) * 0.12;
       let lum = baseLum + m * mottleAmp;
 
       // Crisp pixel-level asphalt stone grain
@@ -224,45 +230,70 @@ function buildAsphaltTile(roughness: number, mottle: number, brightness: number)
       const fine = (r1 - 0.5) * grainAmp;
       lum += fine;
 
-      // Occasional aggregate mineral flecks (sharp quartz / dark basalt chips)
+      // Store micro-surface elevation for subtle bevel shading
+      heightField[pIdx] = m * 0.65 + (r1 - 0.5) * (0.55 + roughness * 0.95);
+
+      // Occasional aggregate mineral flecks (sharp quartz / granite / dark basalt chips)
       const r2 = rng();
       let warm = 0;
       if (r2 < quartzChance) {
-        lum += 20 + rng() * (28 + roughness * 24);
-        warm = (rng() - 0.4) * 8;
+        lum += 20 + rng() * (32 + roughness * 24);
+        warm = (rng() - 0.35) * 10;
+        heightField[pIdx] += 0.65;
       } else if (r2 > 1 - basaltChance) {
-        lum -= 14 + rng() * 18;
+        lum -= 15 + rng() * 20;
+        heightField[pIdx] -= 0.45;
       }
 
-      // Very subtle cool asphalt slate tint (slightly warmer when brighter)
-      const coolBias = (1 - brightness) * 3.5;
-      const idx = (y * ASPHALT_SIZE + x) * 4;
-      data[idx] = Math.max(8, Math.min(245, Math.round(lum + warm * 0.6)));
-      data[idx + 1] = Math.max(8, Math.min(245, Math.round(lum + coolBias * 0.35 + warm * 0.2)));
-      data[idx + 2] = Math.max(10, Math.min(250, Math.round(lum + coolBias - warm * 0.35)));
+      // Subtle cool slate bitumen tint (slightly warmer on sun-bleached bright asphalt)
+      const coolBias = (1 - brightness) * 4.2;
+      const bIdx = pIdx * 3;
+      rgbBase[bIdx] = lum + warm * 0.62;
+      rgbBase[bIdx + 1] = lum + coolBias * 0.35 + warm * 0.22;
+      rgbBase[bIdx + 2] = lum + coolBias - warm * 0.32;
+    }
+  }
+
+  // Apply subtle directional micro-normal shading (sun-lit ridges & shadowed crevices)
+  const reliefStrength = 6 + roughness * 11;
+  for (let y = 0; y < ASPHALT_SIZE; y++) {
+    const yp = (y + 1) % ASPHALT_SIZE;
+    const ym = (y - 1 + ASPHALT_SIZE) % ASPHALT_SIZE;
+    for (let x = 0; x < ASPHALT_SIZE; x++) {
+      const xp = (x + 1) % ASPHALT_SIZE;
+      const xm = (x - 1 + ASPHALT_SIZE) % ASPHALT_SIZE;
+      const pIdx = y * ASPHALT_SIZE + x;
+      const dx = heightField[y * ASPHALT_SIZE + xp] - heightField[y * ASPHALT_SIZE + xm];
+      const dy = heightField[yp * ASPHALT_SIZE + x] - heightField[ym * ASPHALT_SIZE + x];
+      const bevel = (-dx * 0.72 - dy * 0.68) * reliefStrength;
+
+      const bIdx = pIdx * 3;
+      const idx = pIdx * 4;
+      data[idx] = Math.max(8, Math.min(246, Math.round(rgbBase[bIdx] + bevel)));
+      data[idx + 1] = Math.max(8, Math.min(246, Math.round(rgbBase[bIdx + 1] + bevel)));
+      data[idx + 2] = Math.max(10, Math.min(250, Math.round(rgbBase[bIdx + 2] + bevel * 0.92)));
       data[idx + 3] = 255;
     }
   }
   ctx.putImageData(img, 0, 0);
 
-  // Add subtle 2px coarse pebble aggregate clusters for crisp macro close-up realism
-  const pebbleCount = Math.round(1400 + roughness * 2600);
+  // Add subtle 2px angular pebble aggregate clusters for crisp macro close-up realism
+  const pebbleCount = Math.round(1600 + roughness * 2800);
   for (let i = 0; i < pebbleCount; i++) {
     const px = rng() * ASPHALT_SIZE;
     const py = rng() * ASPHALT_SIZE;
-    const pw = 1 + (rng() > 0.7 ? 1.5 : 0.8);
-    const ph = 1 + (rng() > 0.72 ? 1.2 : 0.8);
-    const isLight = rng() > 0.46;
+    const pw = 1 + (rng() > 0.68 ? 1.6 : 0.85);
+    const ph = 1 + (rng() > 0.72 ? 1.3 : 0.85);
+    const isLight = rng() > 0.45;
     const alpha = (0.08 + roughness * 0.14) * (0.5 + rng() * 0.8);
     if (isLight) {
-      const shade = Math.min(235, baseLum + 55 + Math.round(rng() * 55));
-      ctx.fillStyle = `rgba(${shade},${shade - 1},${shade - 3},${alpha.toFixed(3)})`;
+      const shade = Math.min(238, baseLum + 52 + Math.round(rng() * 58));
+      ctx.fillStyle = `rgba(${shade},${shade - 1},${shade - 4},${alpha.toFixed(3)})`;
     } else {
-      const shade = Math.max(4, baseLum - 22 - Math.round(rng() * 16));
+      const shade = Math.max(4, baseLum - 22 - Math.round(rng() * 18));
       ctx.fillStyle = `rgba(${shade},${shade + 1},${shade + 3},${alpha.toFixed(3)})`;
     }
     ctx.fillRect(px, py, pw, ph);
-    // Seamless wrap edges
     if (px > ASPHALT_SIZE - 3) ctx.fillRect(px - ASPHALT_SIZE, py, pw, ph);
     if (py > ASPHALT_SIZE - 3) ctx.fillRect(px, py - ASPHALT_SIZE, pw, ph);
   }
@@ -301,22 +332,27 @@ function buildDetailTile(crackFreq: number, patchFreq: number, baseLum: number):
       ctx.lineTo(j(), ph * 0.5);
       ctx.closePath();
 
-      ctx.fillStyle = `rgba(${lum},${lum + 1},${lum + 3},0.62)`;
+      // Soft blended perimeter feather (simulates compacted hot-mix edge)
+      ctx.strokeStyle = `rgba(${lum},${lum + 1},${lum + 3},0.34)`;
+      ctx.lineWidth = 5.5;
+      ctx.stroke();
+
+      ctx.fillStyle = `rgba(${lum},${lum + 1},${lum + 3},0.58)`;
       ctx.fill();
 
-      // Coarse grain inside patch
-      const flecks = Math.round((pw * ph) / 110);
+      // Coarse aggregate grain inside patch
+      const flecks = Math.round((pw * ph) / 95);
       for (let f = 0; f < flecks; f++) {
         const fx = 2 + rng() * (pw - 4);
         const fy = 2 + rng() * (ph - 4);
         const bright = rng() > 0.5 ? 255 : 0;
-        ctx.fillStyle = `rgba(${bright},${bright},${bright},${(0.06 + rng() * 0.08).toFixed(3)})`;
+        ctx.fillStyle = `rgba(${bright},${bright},${bright},${(0.06 + rng() * 0.09).toFixed(3)})`;
         ctx.fillRect(fx, fy, 1.5, 1.5);
       }
 
-      // Dark tarred tack-coat perimeter seam
-      ctx.strokeStyle = 'rgba(8, 9, 12, 0.58)';
-      ctx.lineWidth = 2.2;
+      // Organic weathered bitumen tack-coat bead (subtle, not harsh sticker edge)
+      ctx.strokeStyle = 'rgba(8, 9, 12, 0.42)';
+      ctx.lineWidth = 1.8;
       ctx.stroke();
       ctx.restore();
     };
@@ -480,34 +516,63 @@ function buildVergeTile(theme: VergeTheme): { canvas: HTMLCanvasElement; baseCol
       }
     }
   } else {
-    // 'sidewalk' — precast concrete paving tiles
-    baseColor = '#464a50';
-    ctx.fillStyle = baseColor;
+    // 'sidewalk' — photoreal precast concrete paving slabs with damp staining, chips & recessed joints
+    baseColor = '#43474d';
+    ctx.fillStyle = '#2d3036';
     ctx.fillRect(0, 0, VERGE_W, VERGE_H);
     const tileW = 64;
     const tileH = 64;
     for (let ty = 0; ty < VERGE_H; ty += tileH) {
       for (let tx = 0; tx < VERGE_W; tx += tileW) {
-        const shade = Math.round(64 + (rng() - 0.5) * 18);
-        ctx.fillStyle = `rgb(${shade},${shade + 2},${shade + 5})`;
+        const shade = Math.round(64 + (rng() - 0.5) * 20);
+        const warm = Math.round((rng() - 0.5) * 6);
+        ctx.fillStyle = `rgb(${shade + warm},${shade + 2},${shade + 4 - Math.round(warm * 0.5)})`;
         ctx.fillRect(tx + 2, ty + 2, tileW - 4, tileH - 4);
-        // Subtle bevel highlight
-        ctx.fillStyle = 'rgba(255,255,255,0.05)';
-        ctx.fillRect(tx + 2, ty + 2, tileW - 4, 2);
-        ctx.fillRect(tx + 2, ty + 2, 2, tileH - 4);
+
+        // Occasional damp absorption darkening blotch on slab edge
+        if (rng() > 0.52) {
+          const dGrad = ctx.createRadialGradient(
+            tx + rng() * tileW,
+            ty + rng() * tileH,
+            2,
+            tx + tileW * 0.5,
+            ty + tileH * 0.5,
+            tileW * 0.72
+          );
+          dGrad.addColorStop(0, 'rgba(18, 22, 28, 0.22)');
+          dGrad.addColorStop(1, 'rgba(18, 22, 28, 0)');
+          ctx.fillStyle = dGrad;
+          ctx.fillRect(tx + 2, ty + 2, tileW - 4, tileH - 4);
+        }
+
+        // Crisp bevel highlight (top/left) & recessed shadow (bottom/right)
+        ctx.fillStyle = 'rgba(255,255,255,0.08)';
+        ctx.fillRect(tx + 2, ty + 2, tileW - 4, 1.5);
+        ctx.fillRect(tx + 2, ty + 2, 1.5, tileH - 4);
+        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+        ctx.fillRect(tx + 2, ty + tileH - 3.5, tileW - 4, 1.5);
+        ctx.fillRect(tx + tileW - 3.5, ty + 2, 1.5, tileH - 4);
+
+        // Occasional hairline corner spall / chip
+        if (rng() > 0.74) {
+          const cx = rng() > 0.5 ? tx + 2 : tx + tileW - 7;
+          const cy = rng() > 0.5 ? ty + 2 : ty + tileH - 7;
+          ctx.fillStyle = 'rgba(24, 26, 30, 0.55)';
+          ctx.fillRect(cx, cy, 4 + rng() * 3, 2 + rng() * 3);
+        }
       }
     }
-    // Fine concrete grain
-    for (let i = 0; i < 4500; i++) {
+    // Fine concrete mineral grain & aggregate pores
+    for (let i = 0; i < 6200; i++) {
       const x = rng() * VERGE_W;
       const y = rng() * VERGE_H;
-      const l = rng() > 0.5 ? 240 : 12;
+      const l = rng() > 0.5 ? 235 : 14;
       ctx.fillStyle = `rgba(${l},${l},${l},${(0.04 + rng() * 0.08).toFixed(3)})`;
-      ctx.fillRect(x, y, 1.5, 1.5);
+      ctx.fillRect(x, y, 1.4, 1.4);
     }
-    // Dark joint grooves
-    ctx.strokeStyle = 'rgba(18, 20, 24, 0.55)';
-    ctx.lineWidth = 2;
+    // Deep weathered mortar joint grooves
+    ctx.strokeStyle = 'rgba(14, 16, 20, 0.68)';
+    ctx.lineWidth = 2.2;
     for (let x = 0; x <= VERGE_W; x += tileW) {
       ctx.beginPath();
       ctx.moveTo(x, 0);
@@ -598,57 +663,70 @@ function buildWearMask(wear: number): HTMLCanvasElement {
   const img = ctx.createImageData(WEAR_W, WEAR_H);
   const data = img.data;
   const rng = mulberry32(31415);
-  const nMacro = createPeriodicNoise(10, 611);
-  const nMid = createPeriodicNoise(28, 722);
-  const nFine = createPeriodicNoise(72, 833);
-  const nStreak = createPeriodicNoise(8, 944);
+  const nMacro = createPeriodicNoise(8, 611);
+  const nMid = createPeriodicNoise(22, 722);
+  const nFine = createPeriodicNoise(64, 833);
+  const nStreakLong = createPeriodicNoise(6, 944);
+  const nStreakTight = createPeriodicNoise(10, 1055);
 
-  // Progressive wear curve: mild chipping at low values, heavily abraded ghostly remnants (~82-96% erased) at 1.0
+  // Realistic anisotropic tire-scrubbed abrasion curve:
+  // Combines longitudinal tire wear lanes, rough flaking aggregate chips, feathered borders & pinholes.
   const w = Math.max(0, Math.min(1, wear));
-  const wCurved = Math.pow(w, 0.9);
-  const cutoff = 1.0 - wCurved * 0.84; // ~1.0 at 0, ~0.16 at 1.0
-  const edgeSoft = 0.07 + w * 0.12;
-  const baseFloorErase = Math.pow(w, 2.1) * 0.78; // strong uniform fade near 1.0 while keeping faint ghosts
+  const wCurved = Math.pow(w, 0.88);
+  const cutoff = 1.0 - wCurved * 0.86;
+  const edgeSoft = 0.06 + w * 0.14;
+  const baseFloorErase = Math.pow(w, 2.2) * 0.72;
 
   for (let y = 0; y < WEAR_H; y++) {
     const v = y / WEAR_H;
-    // Longitudinal wheel-scrubbing streak bias
+    // Tire passage bias bands (two recurring longitudinal scrub lanes per tile height)
+    const wheelBand =
+      0.5 +
+      0.5 * Math.cos((v * 2.0 - 0.5) * Math.PI * 2);
+    const wheelBias = Math.pow(wheelBand, 1.55) * 0.24 * (0.4 + 0.6 * w);
+
     for (let x = 0; x < WEAR_W; x++) {
       const u = x / WEAR_W;
       const macro = nMacro(u, v);
       const mid = nMid(u, v);
       const fine = nFine(u, v);
-      const streak = nStreak(u * 0.5, v * 3.0);
+      // Strongly stretched along X for directional scraping marks from rolling rubber tires
+      const streakL = nStreakLong(u * 0.35, v * 5.2);
+      const streakT = nStreakTight(u * 0.55, v * 11.5);
       const grain = rng();
 
-      // Combined abrasion field (higher = more likely to chip/erase paint)
+      // Combined abrasion field favoring longitudinal scrapes & coarse flaking
       const noiseVal =
-        macro * 0.34 +
-        mid * 0.24 +
-        streak * 0.18 +
-        fine * 0.14 +
-        grain * 0.10;
+        streakL * 0.28 +
+        streakT * 0.16 +
+        macro * 0.22 +
+        mid * 0.16 +
+        fine * 0.10 +
+        grain * 0.08 +
+        wheelBias;
 
-      // Soft threshold mapping around cutoff
+      // Soft feathered edge around cutoff for believable faded thermoplastic paint
       let erase = (noiseVal - (cutoff - edgeSoft)) / (edgeSoft * 2);
       erase = Math.max(0, Math.min(1, erase));
-      // Smoothstep for natural worn paint edges
       erase = erase * erase * (3 - 2 * erase);
 
-      // Extra hard aggregate pinholes even at lower wear values
-      if (grain > 0.982 - w * 0.38) {
-        erase = Math.max(erase, 0.68 + w * 0.32);
+      // Sharp exposed asphalt stone tips poking through worn paint film
+      if (grain > 0.975 - w * 0.42 && mid > 0.28) {
+        erase = Math.max(erase, 0.74 + w * 0.26);
       }
 
-      // Combine patchy chipping with overall uniform fade near wear = 1.0
+      // Feathered thinning streaks along tire scraping paths
+      if (streakT > 0.68 && wheelBand > 0.42) {
+        erase = Math.max(erase, (streakT - 0.55) * (0.9 + w * 1.1));
+      }
+
       const finalErase = Math.min(1, Math.max(erase, baseFloorErase));
-      // Cap at ~246/255 so faint ghost remnants remain realistically detectable at 1.0
-      const alpha = Math.round(finalErase * (0.96 * (0.35 + 0.65 * wCurved)) * 255);
+      const alpha = Math.round(finalErase * (0.96 * (0.36 + 0.64 * wCurved)) * 255);
       const idx = (y * WEAR_W + x) * 4;
       data[idx] = 0;
       data[idx + 1] = 0;
       data[idx + 2] = 0;
-      data[idx + 3] = Math.min(246, alpha);
+      data[idx + 3] = Math.min(248, alpha);
     }
   }
   ctx.putImageData(img, 0, 0);
@@ -850,6 +928,23 @@ export class RoadRenderer {
       puddleDarkCanvas: makeCanvas(PUDDLE_GEN_W, PUDDLE_GEN_H),
       puddleReflectCanvas: makeCanvas(PUDDLE_GEN_W, PUDDLE_GEN_H),
       snowCanvas: buildSnowTile(),
+      zincCanvas: (() => {
+        const zc = makeCanvas(128, 32);
+        const zctx = zc.getContext('2d')!;
+        const zrng = mulberry32(6029);
+        zctx.clearRect(0, 0, 128, 32);
+        // Subtle galvanized zinc-spangle micro-facets for realistic metallic guardrails
+        for (let i = 0; i < 260; i++) {
+          const sx = zrng() * 128;
+          const sy = zrng() * 32;
+          const sw = 2 + zrng() * 6;
+          const sh = 1.5 + zrng() * 4;
+          const bright = zrng() > 0.48 ? 255 : 24;
+          zctx.fillStyle = `rgba(${bright},${bright},${bright},${(0.03 + zrng() * 0.06).toFixed(3)})`;
+          zctx.fillRect(sx, sy, sw, sh);
+        }
+        return zc;
+      })(),
     };
 
     const rng = mulberry32(7719);
@@ -998,14 +1093,9 @@ export class RoadRenderer {
     this.weatherTime += safeDt;
     if (this.weatherTime > 1e6) this.weatherTime %= 10000;
 
-    const activeRain =
-      cfg.weatherMode === 'rain' || cfg.weatherMode === 'sleet'
-        ? Math.max(0, Math.min(1, cfg.rainAmount))
-        : 0;
-    const activeSnow =
-      cfg.weatherMode === 'snow' || cfg.weatherMode === 'sleet'
-        ? Math.max(0, Math.min(1, cfg.snowAmount))
-        : 0;
+    const precip = Math.max(0, Math.min(1, cfg.precipitation ?? 0));
+    const activeRain = cfg.weatherMode === 'rain' ? precip : 0;
+    const activeSnow = cfg.weatherMode === 'snow' ? precip : 0;
 
     // Advance pooled rain ripples (scroll with road speed in road-local coordinates)
     if (activeRain > 0.01) {
@@ -1059,7 +1149,11 @@ export class RoadRenderer {
     }
   }
 
-  public render(cfg: RoadConfig, isGuideActive = false): void {
+  public render(
+    cfg: RoadConfig,
+    isGuideActive = false,
+    activeCornerIndex: number | null = null
+  ): void {
     this.ensureTextures(cfg);
 
     const ctx = this.ctx;
@@ -1077,19 +1171,19 @@ export class RoadRenderer {
     const scroll = this.scrollPos;
 
     // Soft-clamped sunlight parameters (prevents white-out clipping even at sunIntensity = 2.0)
+    const isCloudy = cfg.weatherMode === 'cloudy';
     const sunRaw = Math.max(0, Math.min(2, cfg.sunIntensity));
-    const sunSoft = 1 - Math.exp(-sunRaw * 0.85); // 0 -> 0, 1 -> 0.57, 2 -> 0.82
-    const sunRgb = this.getSunRgb(cfg.sunColor);
+    const sunEffective = isCloudy ? sunRaw * 0.72 : sunRaw;
+    const sunSoft = 1 - Math.exp(-sunEffective * 0.85);
+    const sunRgb = isCloudy
+      ? mixRgb(this.getSunRgb(cfg.sunColor), { r: 204, g: 214, b: 226 }, 0.45)
+      : this.getSunRgb(cfg.sunColor);
     const sunRad = (cfg.sunAngleDeg * Math.PI) / 180;
-    const activeRain =
-      cfg.weatherMode === 'rain' || cfg.weatherMode === 'sleet'
-        ? Math.max(0, Math.min(1, cfg.rainAmount))
-        : 0;
-    const activeSnow =
-      cfg.weatherMode === 'snow' || cfg.weatherMode === 'sleet'
-        ? Math.max(0, Math.min(1, cfg.snowAmount))
-        : 0;
-    // Slight visual moisture response when raining without altering saved wetness slider
+
+    // Strict 4-mode weather separation (no rain during snow, no snow during rain)
+    const precip = Math.max(0, Math.min(1, cfg.precipitation ?? 0));
+    const activeRain = cfg.weatherMode === 'rain' ? precip : 0;
+    const activeSnow = cfg.weatherMode === 'snow' ? precip : 0;
     const effectiveWetness = Math.min(1, cfg.wetness + activeRain * 0.28);
 
     ctx.save();
@@ -1474,8 +1568,9 @@ export class RoadRenderer {
 
     ctx.restore(); // end asphalt clip
 
-    // 9.5. Progressive Snow Accumulation Blanket (v2.0: 1.0 covers road, markings, puddles & verges almost pure white)
-    const snowAcc = Math.max(0, Math.min(1, cfg.snowAccumulation ?? 0));
+    // 9.5. Progressive Snow Accumulation Blanket (suppressed in rain mode for clean separation)
+    const snowAcc =
+      cfg.weatherMode === 'rain' ? 0 : Math.max(0, Math.min(1, cfg.snowAccumulation ?? 0));
     if (snowAcc > 0.01) {
       this.drawSnowAccumulation(ctx, halfSpan, roadHalfW, scroll, snowAcc, sunRgb, sunSoft);
     }
@@ -1494,7 +1589,7 @@ export class RoadRenderer {
         snowAcc,
         sunRad,
         rad,
-        sunRaw,
+        sunEffective,
         sunSoft,
         sunRgb
       );
@@ -1525,10 +1620,17 @@ export class RoadRenderer {
 
     ctx.restore(); // end road rotation/translation
 
-    // 11.25. Vehicle Guide-Linked Trail (rain rooster-tail spray & snow tire ruts behind guide frame)
-    if (cfg.showVehicleTrail && (cfg.trailIntensity ?? 0) > 0.01) {
-      const snowTrailW = Math.min(1, Math.max(snowAcc * 1.15, activeSnow * 0.6));
-      if (activeRain > 0.03 || snowTrailW > 0.05) {
+    // 11.25. Weather-Linked Automatic Vehicle Trail (sunny=none, cloudy=subtle tire track, rain=spray, snow=ruts)
+    if (cfg.showVehicleTrail && (cfg.trailIntensity ?? 0) > 0.01 && cfg.weatherMode !== 'sunny') {
+      const snowTrailW =
+        cfg.weatherMode === 'snow'
+          ? Math.min(1, Math.max(snowAcc * 1.15, activeSnow * 0.65))
+          : 0;
+      const shouldDraw =
+        cfg.weatherMode === 'cloudy' ||
+        (cfg.weatherMode === 'rain' && activeRain > 0.01) ||
+        (cfg.weatherMode === 'snow' && snowTrailW > 0.02);
+      if (shouldDraw) {
         ctx.save();
         ctx.translate(cfg.guideOffsetX, cfg.guideOffsetY);
         ctx.rotate(rad);
@@ -1547,7 +1649,7 @@ export class RoadRenderer {
       }
     }
 
-    // 11.5. Airborne Precipitation (Rain streaks & Snowflakes synced with cameraZoom and travel angle)
+    // 11.5. Airborne Precipitation (Rain streaks OR Snowflakes synced with cameraZoom and travel angle)
     if (activeRain > 0.01 || activeSnow > 0.01) {
       const viewHalfW = (w / zoom) * 0.58;
       const viewHalfH = (h / zoom) * 0.58;
@@ -1557,8 +1659,7 @@ export class RoadRenderer {
       ctx.rotate(rad);
       if (activeRain > 0.01) {
         this.drawRainStreaks(ctx, viewDiagHalf, activeRain, cfg.speed, sunRgb, sunSoft);
-      }
-      if (activeSnow > 0.01) {
+      } else if (activeSnow > 0.01) {
         this.drawSnowFlakes(ctx, viewDiagHalf, activeSnow, sunRgb, sunSoft);
       }
       ctx.restore();
@@ -1569,7 +1670,7 @@ export class RoadRenderer {
       ctx.save();
       ctx.translate(cfg.guideOffsetX, cfg.guideOffsetY);
       ctx.rotate(rad);
-      this.drawVehicleGuide(ctx, cfg, isGuideActive);
+      this.drawVehicleGuide(ctx, cfg, isGuideActive, activeCornerIndex);
       ctx.restore();
     }
 
@@ -1867,6 +1968,28 @@ export class RoadRenderer {
     const speedNorm = Math.min(1, Math.max(0, cfg.speed) / 900);
 
     ctx.save();
+
+    // 0. Cloudy mode: restrained rubber tire tracks & soft ambient contact shadow only
+    if (cfg.weatherMode === 'cloudy') {
+      const cAlpha = Math.min(0.42, intensity * 0.34);
+      for (const side of [-1, 1]) {
+        const ty = side * trackHalfW;
+        const cGrad = ctx.createLinearGradient(frontX, 0, rearX + spanBack * 0.55, 0);
+        cGrad.addColorStop(0, `rgba(10, 12, 16, ${cAlpha.toFixed(3)})`);
+        cGrad.addColorStop(0.55, `rgba(10, 12, 16, ${(cAlpha * 0.48).toFixed(3)})`);
+        cGrad.addColorStop(1, 'rgba(10, 12, 16, 0)');
+        ctx.fillStyle = cGrad;
+        ctx.fillRect(frontX, ty - rutW * 0.48, spanBack * 0.6, rutW * 0.96);
+      }
+      // Subtle underbody ground contact shadow
+      const shGrad = ctx.createRadialGradient(0, 0, gw * 0.14, 0, 0, gl * 0.62);
+      shGrad.addColorStop(0, `rgba(4, 6, 10, ${(cAlpha * 0.42).toFixed(3)})`);
+      shGrad.addColorStop(1, 'rgba(4, 6, 10, 0)');
+      ctx.fillStyle = shGrad;
+      ctx.fillRect(-hl * 1.1, -gw * 0.62, gl * 1.2, gw * 1.24);
+      ctx.restore();
+      return;
+    }
 
     // 1. Snow Tire Ruts (carved dual tracks trailing backward from vehicle guide)
     if (snowWeight > 0.05) {
@@ -2383,7 +2506,7 @@ export class RoadRenderer {
           ctx.fillRect(x - 3, railY + side * 4 - 3, 6, 3);
         }
 
-        // Top-down metallic W-beam rail
+        // Top-down metallic W-beam rail with galvanized zinc-spangle micro-texture
         const gGrad = ctx.createLinearGradient(0, railY - railW * 0.5, 0, railY + railW * 0.5);
         gGrad.addColorStop(0, '#6e757f');
         gGrad.addColorStop(0.24, '#cbd2dc');
@@ -2392,6 +2515,13 @@ export class RoadRenderer {
         gGrad.addColorStop(1, '#555c65');
         ctx.fillStyle = gGrad;
         ctx.fillRect(-halfSpan, railY - railW * 0.5, halfSpan * 2, railW);
+
+        const zPat = ctx.createPattern(this.cache.zincCanvas, 'repeat');
+        if (zPat) {
+          zPat.setTransform(new DOMMatrix().translate(scroll % 128, railY - railW * 0.5));
+          ctx.fillStyle = zPat;
+          ctx.fillRect(-halfSpan, railY - railW * 0.5, halfSpan * 2, railW);
+        }
 
         // Subtle bolt heads / rail splice plates matching posts
         ctx.fillStyle = '#40464e';
@@ -2408,7 +2538,12 @@ export class RoadRenderer {
     }
   }
 
-  private drawVehicleGuide(ctx: CanvasRenderingContext2D, cfg: RoadConfig, isActive = false): void {
+  private drawVehicleGuide(
+    ctx: CanvasRenderingContext2D,
+    cfg: RoadConfig,
+    isActive = false,
+    activeCornerIndex: number | null = null
+  ): void {
     const scale = Math.max(0.5, Math.min(2.5, cfg.guideScale ?? 1));
     const gl = cfg.guideLength * scale;
     const gw = cfg.guideWidth * scale;
@@ -2416,20 +2551,20 @@ export class RoadRenderer {
     const hw = gw * 0.5;
 
     ctx.save();
-    ctx.globalAlpha = isActive ? Math.min(1, cfg.guideOpacity + 0.24) : cfg.guideOpacity;
+    ctx.globalAlpha = isActive || activeCornerIndex !== null ? Math.min(1, cfg.guideOpacity + 0.24) : cfg.guideOpacity;
     ctx.strokeStyle = cfg.guideColor;
     ctx.fillStyle = cfg.guideColor;
 
     // Subtle translucent fill while hovered or dragged
-    if (isActive) {
+    if (isActive || activeCornerIndex !== null) {
       ctx.save();
-      ctx.globalAlpha = 0.08;
+      ctx.globalAlpha = 0.07;
       ctx.fillRect(-hl, -hw, gl, gw);
       ctx.restore();
     }
 
     // Fine outer dashed box
-    ctx.lineWidth = isActive ? 2 : 1.5;
+    ctx.lineWidth = isActive || activeCornerIndex !== null ? 2 : 1.5;
     ctx.setLineDash([8, 6]);
     ctx.strokeRect(-hl, -hw, gl, gw);
     ctx.setLineDash([]);
@@ -2455,6 +2590,28 @@ export class RoadRenderer {
     ctx.lineTo(hl, hw);
     ctx.lineTo(hl, hw - cLen);
     ctx.stroke();
+
+    // Subtle tactile resize handle knobs at the 4 corners
+    const corners = [
+      [-hl, -hw],
+      [hl, -hw],
+      [hl, hw],
+      [-hl, hw],
+    ];
+    for (let i = 0; i < corners.length; i++) {
+      const [cx, cy] = corners[i];
+      const highlighted = activeCornerIndex === i;
+      ctx.save();
+      ctx.fillStyle = highlighted ? '#ffffff' : cfg.guideColor;
+      ctx.strokeStyle = '#111418';
+      ctx.lineWidth = 1.6;
+      const r = highlighted ? 6.2 : isActive ? 4.8 : 3.8;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Long center axis line extending slightly past front & rear
     ctx.lineWidth = 1.2;
