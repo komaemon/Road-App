@@ -36,12 +36,12 @@ export interface RoadConfig {
 
   // Vehicle Guide
   showGuide: boolean;
+  guideLinkedScale: boolean; // sync world scale (road/markings/props/pedestrians) with guide size
   guideOffsetX: number; // screen px offset from center (independent of road)
   guideOffsetY: number; // screen px offset from center (independent of road)
   guideScale: number; // 0.5 .. 5.0 uniform guide scale multiplier
   guideLength: number; // px (80 .. 1600)
   guideWidth: number; // px (40 .. 800)
-  guideLinkedScale: boolean; // true = road/props/markings follow vehicle guide size proportionally
   guideColor: string;
   guideOpacity: number; // 0 .. 1
 
@@ -177,12 +177,12 @@ export const DEFAULT_CONFIG: RoadConfig = {
   isPlaying: true,
 
   showGuide: true,
+  guideLinkedScale: true,
   guideOffsetX: 0,
   guideOffsetY: 0,
   guideScale: 1.0,
   guideLength: BASE_GUIDE_LENGTH,
   guideWidth: BASE_GUIDE_WIDTH,
-  guideLinkedScale: true,
   guideColor: '#eab308',
   guideOpacity: 0.72,
 
@@ -260,10 +260,10 @@ export const DEFAULT_CONFIG: RoadConfig = {
   showTrafficLights: false,
   showPedestrianSignals: true,
   trafficLightInterval: 1500,
-  trafficLightSize: 0.9,
+  trafficLightSize: 0.96,
   trafficLightPhase: 'auto',
 
-  roadMarkingScale: 1.0,
+  roadMarkingScale: 1.05,
   showRoadDiamonds: true,
   diamondCount: 2,
   diamondSpacing: 165,
@@ -275,22 +275,10 @@ export const DEFAULT_CONFIG: RoadConfig = {
 
   showPedestrians: false,
   pedestrianDensity: 0.45,
-  pedestrianSize: 1.75,
+  pedestrianSize: 1.88,
   pedestrianSpeed: 48,
   pedestrianDirMode: 'both',
 };
-
-/**
- * Computes the world-space scale factor synchronized to the vehicle guide frame size.
- * Returns 1.0 when guideLinkedScale is disabled or when guide is at default 260x118 @ 1.0x.
- */
-export function getGuideLinkScale(cfg: Pick<RoadConfig, 'guideLinkedScale' | 'guideScale' | 'guideLength' | 'guideWidth'>): number {
-  if (!cfg.guideLinkedScale) return 1.0;
-  const gScale = Math.max(0.5, Math.min(5.0, cfg.guideScale ?? 1.0));
-  const lenRatio = Math.max(0.25, (cfg.guideLength * gScale) / BASE_GUIDE_LENGTH);
-  const widRatio = Math.max(0.25, (cfg.guideWidth * gScale) / BASE_GUIDE_WIDTH);
-  return Math.max(0.35, Math.min(6.0, Math.sqrt(lenRatio * widRatio)));
-}
 
 export const PRESETS: RoadPreset[] = [
   {
@@ -302,7 +290,7 @@ export const PRESETS: RoadPreset[] = [
       angleDeg: 0,
       laneCount: 1,
       laneDirection: 'one_way',
-      roadWidth: 260,
+      roadWidth: 250,
       shoulderStyle: 'curb',
       vergeTheme: 'sidewalk',
       sidewalkPattern: 'grid',
@@ -319,9 +307,9 @@ export const PRESETS: RoadPreset[] = [
       crosswalkBarGap: 22,
       showTrafficLights: true,
       showPedestrianSignals: true,
-      trafficLightSize: 0.85,
+      trafficLightSize: 0.92,
       trafficLightPhase: 'auto',
-      roadMarkingScale: 0.95,
+      roadMarkingScale: 1.0,
       showRoadDiamonds: true,
       diamondCount: 2,
       speedLimitMarking: '30',
@@ -331,14 +319,14 @@ export const PRESETS: RoadPreset[] = [
       showNoUTurn: false,
       showPedestrians: true,
       pedestrianDensity: 0.5,
-      pedestrianSize: 1.75,
+      pedestrianSize: 1.88,
       showTrees: true,
-      treeSize: 2.0,
+      treeSize: 1.85,
       showShrubs: true,
-      shrubSize: 1.35,
+      shrubSize: 1.32,
       flowerMix: 0.72,
       showUtilities: true,
-      utilitySize: 1.05,
+      utilitySize: 1.08,
       asphaltRoughness: 0.58,
       asphaltMottle: 0.36,
       asphaltBrightness: 0.42,
@@ -388,9 +376,9 @@ export const PRESETS: RoadPreset[] = [
       crosswalkBarGap: 22,
       showTrafficLights: true,
       showPedestrianSignals: true,
-      trafficLightSize: 0.88,
+      trafficLightSize: 0.96,
       trafficLightPhase: 'auto',
-      roadMarkingScale: 0.98,
+      roadMarkingScale: 1.02,
       showRoadDiamonds: true,
       diamondCount: 2,
       speedLimitMarking: '40',
@@ -399,11 +387,11 @@ export const PRESETS: RoadPreset[] = [
       laneArrowMode: 'straight',
       showPedestrians: true,
       pedestrianDensity: 0.52,
-      pedestrianSize: 1.75,
+      pedestrianSize: 1.88,
       showTrees: true,
-      treeSize: 1.95,
+      treeSize: 1.85,
       showShrubs: true,
-      shrubSize: 1.35,
+      shrubSize: 1.32,
       flowerMix: 0.65,
       showUtilities: true,
       utilitySize: 1.1,
@@ -439,7 +427,7 @@ export const PRESETS: RoadPreset[] = [
       guideOpacity: 0.74,
       laneCount: 4,
       laneDirection: 'two_way',
-      roadWidth: 690,
+      roadWidth: 720,
       shoulderStyle: 'curb',
       vergeTheme: 'sidewalk',
       sidewalkPattern: 'running_bond',
@@ -462,9 +450,9 @@ export const PRESETS: RoadPreset[] = [
       crosswalkBarGap: 22,
       showTrafficLights: true,
       showPedestrianSignals: true,
-      trafficLightSize: 0.9,
+      trafficLightSize: 0.98,
       trafficLightPhase: 'auto',
-      roadMarkingScale: 1.0,
+      roadMarkingScale: 1.05,
       showRoadDiamonds: true,
       speedLimitMarking: '40',
       speedLimitColor: 'orange',
@@ -472,13 +460,13 @@ export const PRESETS: RoadPreset[] = [
       laneArrowMode: 'mixed',
       showPedestrians: true,
       pedestrianDensity: 0.55,
-      pedestrianSize: 1.75,
+      pedestrianSize: 1.88,
       showTrees: true,
-      treeSize: 1.95,
+      treeSize: 1.9,
       showShrubs: true,
       shrubSize: 1.35,
       showUtilities: true,
-      utilitySize: 1.1,
+      utilitySize: 1.12,
       asphaltRoughness: 0.6,
       asphaltMottle: 0.48,
       asphaltBrightness: 0.18,
@@ -534,19 +522,19 @@ export const PRESETS: RoadPreset[] = [
       crosswalkBarGap: 22,
       showTrafficLights: true,
       showPedestrianSignals: true,
-      trafficLightSize: 0.88,
+      trafficLightSize: 0.95,
       trafficLightPhase: 'auto',
-      roadMarkingScale: 0.95,
+      roadMarkingScale: 1.0,
       showRoadDiamonds: true,
       speedLimitMarking: '30',
       speedLimitColor: 'orange',
       showPedestrians: true,
       pedestrianDensity: 0.35,
-      pedestrianSize: 1.75,
+      pedestrianSize: 1.88,
       showVehicleTrail: true,
       trailIntensity: 0.92,
       showTrees: true,
-      treeSize: 2.0,
+      treeSize: 1.9,
       showShrubs: true,
       shrubSize: 1.3,
       flowerMix: 0.15,
@@ -637,7 +625,7 @@ export const PRESETS: RoadPreset[] = [
       angleDeg: 0,
       laneCount: 4,
       laneDirection: 'two_way',
-      roadWidth: 700,
+      roadWidth: 720,
       shoulderStyle: 'both',
       vergeTheme: 'sidewalk',
       sidewalkPattern: 'interlocking',
@@ -659,9 +647,9 @@ export const PRESETS: RoadPreset[] = [
       crosswalkBarGap: 22,
       showTrafficLights: true,
       showPedestrianSignals: true,
-      trafficLightSize: 0.92,
+      trafficLightSize: 1.0,
       trafficLightPhase: 'auto',
-      roadMarkingScale: 1.0,
+      roadMarkingScale: 1.05,
       showRoadDiamonds: true,
       speedLimitMarking: '50',
       speedLimitColor: 'orange',
@@ -669,12 +657,12 @@ export const PRESETS: RoadPreset[] = [
       showNoUTurn: true,
       showPedestrians: true,
       pedestrianDensity: 0.42,
-      pedestrianSize: 1.75,
+      pedestrianSize: 1.88,
       showTrees: true,
-      treeSize: 2.1,
+      treeSize: 2.0,
       treeColor: '#8c5328',
       showShrubs: true,
-      shrubSize: 1.4,
+      shrubSize: 1.38,
       showUtilities: true,
       utilitySize: 1.15,
       asphaltRoughness: 0.6,
@@ -705,7 +693,7 @@ export const PRESETS: RoadPreset[] = [
       angleDeg: 0,
       laneCount: 4,
       laneDirection: 'two_way',
-      roadWidth: 720,
+      roadWidth: 740,
       shoulderStyle: 'curb',
       vergeTheme: 'sidewalk',
       sidewalkPattern: 'running_bond',
@@ -725,9 +713,9 @@ export const PRESETS: RoadPreset[] = [
       crosswalkBarGap: 22,
       showTrafficLights: true,
       showPedestrianSignals: true,
-      trafficLightSize: 0.92,
+      trafficLightSize: 1.0,
       trafficLightPhase: 'auto',
-      roadMarkingScale: 1.05,
+      roadMarkingScale: 1.08,
       showRoadDiamonds: true,
       diamondCount: 3,
       diamondSpacing: 185,
@@ -738,11 +726,11 @@ export const PRESETS: RoadPreset[] = [
       showNoUTurn: true,
       showPedestrians: true,
       pedestrianDensity: 0.58,
-      pedestrianSize: 1.75,
+      pedestrianSize: 1.88,
       showTrees: true,
-      treeSize: 2.0,
+      treeSize: 1.95,
       showShrubs: true,
-      shrubSize: 1.4,
+      shrubSize: 1.38,
       flowerMix: 0.55,
       showUtilities: true,
       utilitySize: 1.15,
@@ -1014,9 +1002,9 @@ export const PRESETS: RoadPreset[] = [
       crosswalkBarGap: 22,
       showTrafficLights: true,
       showPedestrianSignals: true,
-      trafficLightSize: 0.85,
+      trafficLightSize: 0.92,
       trafficLightPhase: 'auto',
-      roadMarkingScale: 0.95,
+      roadMarkingScale: 1.0,
       showRoadDiamonds: true,
       diamondCount: 1,
       speedLimitMarking: '30',
@@ -1024,9 +1012,9 @@ export const PRESETS: RoadPreset[] = [
       auxiliaryMarking: 'slow',
       showPedestrians: true,
       pedestrianDensity: 0.14,
-      pedestrianSize: 1.75,
+      pedestrianSize: 1.88,
       showTrees: true,
-      treeSize: 1.95,
+      treeSize: 1.88,
       treeColor: '#25382a',
       showShrubs: true,
       shrubSize: 1.3,
@@ -1078,6 +1066,20 @@ function asNum(v: unknown, fallback: number, min: number, max: number): number {
 
 function asBool(v: unknown, fallback: boolean): boolean {
   return typeof v === 'boolean' ? v : fallback;
+}
+
+/**
+ * Computes the uniform world scale factor linked to the vehicle guide frame size.
+ * Returns 1 when guideLinkedScale is off or the guide is at its default 260x118 (1.0x) size.
+ */
+export function getGuideLinkScale(
+  cfg: Pick<RoadConfig, 'guideLinkedScale' | 'guideScale' | 'guideLength' | 'guideWidth'>
+): number {
+  if (!cfg.guideLinkedScale) return 1;
+  const gScale = Math.max(0.5, Math.min(5.0, cfg.guideScale ?? 1));
+  const lenRatio = Math.max(80, cfg.guideLength ?? BASE_GUIDE_LENGTH) / BASE_GUIDE_LENGTH;
+  const widRatio = Math.max(40, cfg.guideWidth ?? BASE_GUIDE_WIDTH) / BASE_GUIDE_WIDTH;
+  return Math.max(0.35, Math.min(8.0, gScale * Math.sqrt(lenRatio * widRatio)));
 }
 
 /**
@@ -1222,12 +1224,12 @@ export function sanitizeConfig(raw: unknown): RoadConfig {
     isPlaying: asBool(src.isPlaying, d.isPlaying),
 
     showGuide: asBool(src.showGuide, d.showGuide),
+    guideLinkedScale: asBool(src.guideLinkedScale, d.guideLinkedScale),
     guideOffsetX: asNum(src.guideOffsetX, d.guideOffsetX, -1000, 1000),
     guideOffsetY: asNum(src.guideOffsetY, d.guideOffsetY, -1000, 1000),
     guideScale: asNum(src.guideScale, d.guideScale, 0.5, 5.0),
     guideLength: asNum(src.guideLength, d.guideLength, 80, 1600),
     guideWidth: asNum(src.guideWidth, d.guideWidth, 40, 800),
-    guideLinkedScale: asBool(src.guideLinkedScale, d.guideLinkedScale),
     guideColor: asColor(src.guideColor, d.guideColor),
     guideOpacity: asNum(src.guideOpacity, d.guideOpacity, 0.1, 1),
 

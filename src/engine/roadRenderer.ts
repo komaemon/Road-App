@@ -966,10 +966,7 @@ export class RoadRenderer {
   }
 
   /**
-   * Draws tall narrow Japanese thermoplastic road-paint numerals (路面標示風ステンシル体)
-   * matching reference proportions (e.g. orange "40"): softly rounded outer bends/caps
-   * paired with razor-sharp inner counters, "4" crossbar waist notches & crisp cutouts.
-   * Uses compound even-odd fills so markingWear alpha erosion masks apply cleanly.
+   * Draws tall narrow Japanese thermoplastic road-paint numerals (v2.7 compound evenodd stencil matching reference orange "40").
    */
   private drawJapaneseRoadNumber(
     ctx: CanvasRenderingContext2D,
@@ -980,189 +977,209 @@ export class RoadRenderer {
     color: string,
     facingAngleRad: number
   ): void {
-    // Tall slender Japanese road-marking proportions matching reference "40"
-    const digitW = digitH * 0.34;
-    const gap = digitH * 0.11;
-    const totalW = text.length * digitW + (text.length - 1) * gap;
-    const sw = Math.max(3.6, digitW * 0.25); // vertical bar thickness
-    const sh = Math.max(4.8, digitH * 0.074); // horizontal bar thickness
+    const h = digitH;
+    const w = h * 0.34;
+    const gap = h * 0.11;
+    const totalW = text.length * w + (text.length - 1) * gap;
+    const th = w * 0.22; // crisp uniform horizontal stroke thickness
+    const tv = h * 0.088; // road-stencil vertical thickness (slightly taller for top-down legibility)
+
+    // Helper for small rounded-outer / sharp-corner polygons
+    const traceSoftPoly = (pts: Array<[number, number, number]>) => {
+      // pts: [x, y, cornerRadius]
+      const n = pts.length;
+      if (n < 3) return;
+      const last = pts[n - 1];
+      const first = pts[0];
+      ctx.moveTo((last[0] + first[0]) * 0.5, (last[1] + first[1]) * 0.5);
+      for (let i = 0; i < n; i++) {
+        const cur = pts[i];
+        const next = pts[(i + 1) % n];
+        if (cur[2] > 0.01) {
+          ctx.arcTo(cur[0], cur[1], next[0], next[1], cur[2]);
+        } else {
+          ctx.lineTo(cur[0], cur[1]);
+        }
+      }
+      ctx.closePath();
+    };
+
+    const traceDigitPath = (ch: string, ox: number) => {
+      const l = ox;
+      const r = ox + w;
+      const t = -h * 0.5;
+      const b = h * 0.5;
+      const rxO = w * 0.46; // gentle outer curve radius
+      const ryO = Math.min(h * 0.23, w * 0.88);
+      const rSoft = Math.max(1.2, w * 0.09);
+
+      ctx.beginPath();
+      if (ch === '0') {
+        // Tall Japanese road-stencil oval outer + clean slender counter hole
+        const rx = rxO;
+        const ry = ryO;
+        ctx.moveTo(l + rx, t);
+        ctx.lineTo(r - rx, t);
+        ctx.quadraticCurveTo(r, t, r, t + ry);
+        ctx.lineTo(r, b - ry);
+        ctx.quadraticCurveTo(r, b, r - rx, b);
+        ctx.lineTo(l + rx, b);
+        ctx.quadraticCurveTo(l, b, l, b - ry);
+        ctx.lineTo(l, t + ry);
+        ctx.quadraticCurveTo(l, t, l + rx, t);
+        ctx.closePath();
+
+        // Inner counter: tight flat-walled vertical cutout
+        const il = l + th;
+        const ir = r - th;
+        const it = t + tv;
+        const ib = b - tv;
+        const irx = (ir - il) * 0.46;
+        const iry = Math.min((ib - it) * 0.14, irx * 1.6);
+        ctx.moveTo(il + irx, it);
+        ctx.quadraticCurveTo(il, it, il, it + iry);
+        ctx.lineTo(il, ib - iry);
+        ctx.quadraticCurveTo(il, ib, il + irx, ib);
+        ctx.lineTo(ir - irx, ib);
+        ctx.quadraticCurveTo(ir, ib, ir, ib - iry);
+        ctx.lineTo(ir, it + iry);
+        ctx.quadraticCurveTo(ir, it, ir - irx, it);
+        ctx.closePath();
+      } else if (ch === '4') {
+        // Matched to the reference orange "40":
+        // Steep diagonal leg, protruding right crossbar tail, flat bottom stem,
+        // and razor-sharp triangular inner cutout + sharp waist/bottom notches.
+        const stemL = l + w * 0.56;
+        const stemR = l + w * 0.79;
+        const barTop = t + h * 0.58;
+        const barBot = t + h * 0.675;
+        const diagTopL = l + w * 0.52;
+
+        // Outer silhouette (soft outer ends, sharp inner notches at stem/crossbar)
+        traceSoftPoly([
+          [diagTopL, t, rSoft],
+          [stemR, t, rSoft],
+          [stemR, barTop, 0], // sharp waist notch above right tail
+          [r, barTop, rSoft * 0.6],
+          [r, barBot, rSoft * 0.6],
+          [stemR, barBot, 0], // sharp lower notch below right tail
+          [stemR, b, 0], // crisp flat bottom cut
+          [stemL, b, 0],
+          [stemL, barBot, 0], // sharp inner bottom notch
+          [l, barBot, rSoft * 0.7],
+          [l, barTop, rSoft * 0.9],
+        ]);
+
+        // Sharp triangular inner counter cutout (zero corner radius)
+        const triL = l + w * 0.21;
+        const triTopY = t + h * 0.22;
+        ctx.moveTo(stemL, triTopY);
+        ctx.lineTo(stemL, barTop);
+        ctx.lineTo(triL, barTop);
+        ctx.closePath();
+      } else if (ch === '3') {
+        // Narrow tall "3": softly rounded outer lobes, crisp inner waist & sharp terminal cuts
+        const waistY = t + h * 0.49;
+        const midL = l + w * 0.24;
+        const innerR = r - th;
+        const upperTipY = t + h * 0.22;
+        const lowerTipY = b - h * 0.22;
+        const outerBevel = Math.min(w * 0.34, h * 0.14);
+
+        traceSoftPoly([
+          [l + rSoft, t, rxO * 0.85],
+          [r, t, rxO * 0.95],
+          [r, waistY - h * 0.03, rSoft * 1.4],
+          [r - w * 0.16, waistY, 0], // sharp outer pinch
+          [r, waistY + h * 0.03, rSoft * 1.4],
+          [r, b, rxO * 0.95],
+          [l + rSoft, b, rxO * 0.85],
+          [l, b - outerBevel, rSoft * 0.5],
+          [l, lowerTipY, 0], // sharp bottom terminal cut
+          [l + th, lowerTipY, 0],
+          [l + th, b - tv - h * 0.04, rSoft * 0.6],
+          [innerR, b - tv - h * 0.04, rSoft * 0.6],
+          [innerR, waistY + tv * 0.5, 0], // sharp inner waist corner
+          [midL, waistY + tv * 0.5, 0],
+          [midL, waistY - tv * 0.5, 0],
+          [innerR, waistY - tv * 0.5, 0], // sharp inner waist corner
+          [innerR, t + tv + h * 0.04, rSoft * 0.6],
+          [l + th, t + tv + h * 0.04, rSoft * 0.6],
+          [l + th, upperTipY, 0],
+          [l, upperTipY, 0], // sharp top terminal cut
+          [l, t + outerBevel, rSoft * 0.5],
+        ]);
+      } else if (ch === '5') {
+        // Tall flat-topped "5" with sharp inner hook & cleanly rounded outer lower belly
+        const midTop = t + h * 0.41;
+        const midBot = midTop + tv;
+        const innerR = r - th;
+
+        traceSoftPoly([
+          [r, t, rSoft * 0.6],
+          [l, t, rSoft * 0.6],
+          [l, midBot, rSoft * 0.8],
+          [innerR, midBot, 0], // crisp inner transition
+          [innerR, b - tv - h * 0.04, rSoft * 0.7],
+          [l + th, b - tv - h * 0.04, rSoft * 0.7],
+          [l + th, b - h * 0.21, 0],
+          [l, b - h * 0.21, 0], // crisp bottom-left cut
+          [l, b - h * 0.09, rxO * 0.85],
+          [r, b, rxO * 0.95],
+          [r, midTop, rxO * 0.92],
+          [l + th, midTop, 0], // razor-sharp inner elbow
+          [l + th, t + tv, 0], // razor-sharp top-left inner corner
+          [r, t + tv, 0],
+        ]);
+      } else if (ch === '6') {
+        // Tall "6": softly rounded outer silhouette + crisp sharp inner counter & hook notch
+        const midTop = t + h * 0.42;
+        const upperCutY = t + h * 0.24;
+
+        ctx.moveTo(l + rxO, t);
+        ctx.lineTo(r - rxO * 0.85, t);
+        ctx.quadraticCurveTo(r, t, r, t + ryO * 0.78);
+        ctx.lineTo(r, upperCutY);
+        ctx.lineTo(r - th, upperCutY);
+        ctx.lineTo(r - th, t + tv + h * 0.04);
+        ctx.lineTo(l + th, t + tv + h * 0.04);
+        ctx.lineTo(l + th, midTop);
+        ctx.lineTo(r - rxO * 0.75, midTop);
+        ctx.quadraticCurveTo(r, midTop, r, midTop + ryO * 0.72);
+        ctx.lineTo(r, b - ryO * 0.85);
+        ctx.quadraticCurveTo(r, b, r - rxO, b);
+        ctx.lineTo(l + rxO, b);
+        ctx.quadraticCurveTo(l, b, l, b - ryO * 0.85);
+        ctx.lineTo(l, t + ryO * 0.85);
+        ctx.quadraticCurveTo(l, t, l + rxO, t);
+        ctx.closePath();
+
+        // Sharp-cornered inner lower counter hole
+        const il = l + th;
+        const ir = r - th;
+        const it = midTop + tv;
+        const ib = b - tv;
+        const irx = (ir - il) * 0.28;
+        ctx.moveTo(il + irx, it);
+        ctx.lineTo(ir - irx, it);
+        ctx.quadraticCurveTo(ir, it, ir, it + irx);
+        ctx.lineTo(ir, ib - irx);
+        ctx.quadraticCurveTo(ir, ib, ir - irx, ib);
+        ctx.lineTo(il + irx, ib);
+        ctx.quadraticCurveTo(il, ib, il, ib - irx);
+        ctx.lineTo(il, it + irx);
+        ctx.quadraticCurveTo(il, it, il + irx, it);
+        ctx.closePath();
+      }
+    };
 
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(facingAngleRad);
     ctx.fillStyle = color;
-
-    const top = -digitH * 0.5;
-    const bot = digitH * 0.5;
-
-    const drawDigit = (ch: string, ox: number) => {
-      const l = ox;
-      const r = ox + digitW;
-      const cx = (l + r) * 0.5;
-      const ro = Math.min(digitW * 0.49, digitH * 0.165); // smooth outer cap height
-      const ri = Math.max(1.2, Math.min((r - l - sw * 2) * 0.35, sh * 0.55)); // crisp tight inner bend
-
-      ctx.beginPath();
-      if (ch === '0') {
-        // Outer smooth elongated capsule/stadium (matching reference "0")
-        ctx.moveTo(l, top + ro);
-        ctx.bezierCurveTo(l, top - digitH * 0.008, r, top - digitH * 0.008, r, top + ro);
-        ctx.lineTo(r, bot - ro);
-        ctx.bezierCurveTo(r, bot + digitH * 0.008, l, bot + digitH * 0.008, l, bot - ro);
-        ctx.closePath();
-
-        // Crisp narrow inner counter (straight parallel walls, sharp tight top/bottom turns)
-        const il = l + sw;
-        const ir = r - sw;
-        const it = top + sh;
-        const ib = bot - sh;
-        ctx.moveTo(il, it + ri);
-        ctx.lineTo(il + ri * 0.45, it);
-        ctx.lineTo(ir - ri * 0.45, it);
-        ctx.lineTo(ir, it + ri);
-        ctx.lineTo(ir, ib - ri);
-        ctx.lineTo(ir - ri * 0.45, ib);
-        ctx.lineTo(il + ri * 0.45, ib);
-        ctx.lineTo(il, ib - ri);
-        ctx.closePath();
-        ctx.fill('evenodd');
-      } else if (ch === '4') {
-        // Reference orange "4": softly rounded outer apex & nose, protruding right bar,
-        // razor-sharp waist notches beneath crossbar, and sharp triangular inner cutout
-        const stemR = ox + digitW * 0.78;
-        const stemL = stemR - sw * 1.06;
-        const barT = digitH * 0.10;
-        const barB = barT + sh * 1.16;
-        const barR = ox + digitW * 1.02;
-        const apexL = stemL - sw * 0.14;
-        const noseR = Math.min(sw * 0.55, sh * 0.42);
-
-        // Outer silhouette
-        ctx.moveTo(stemR, bot);
-        ctx.lineTo(stemL, bot);
-        // Razor-sharp inner notch under left side of crossbar
-        ctx.lineTo(stemL, barB);
-        ctx.lineTo(l + noseR, barB);
-        // Softly rounded left outer nose of horizontal bar
-        ctx.quadraticCurveTo(l, barB, l, barB - noseR);
-        ctx.lineTo(l, barT + noseR * 0.6);
-        ctx.quadraticCurveTo(l, barT, l + noseR * 0.5, barT - sh * 0.18);
-        // Slanted diagonal rising cleanly to rounded outer apex peak
-        ctx.lineTo(apexL, top + sh * 0.36);
-        ctx.quadraticCurveTo(apexL + sw * 0.25, top, (apexL + stemR) * 0.52, top);
-        ctx.quadraticCurveTo(stemR, top, stemR, top + sh * 0.45);
-        // Right vertical stem down to sharp inner corner above crossbar
-        ctx.lineTo(stemR, barT);
-        ctx.lineTo(barR - noseR * 0.4, barT);
-        ctx.quadraticCurveTo(barR, barT, barR, barT + noseR * 0.5);
-        ctx.lineTo(barR, barB - noseR * 0.5);
-        ctx.quadraticCurveTo(barR, barB, barR - noseR * 0.4, barB);
-        // Razor-sharp inner notch under right side of crossbar
-        ctx.lineTo(stemR, barB);
-        ctx.closePath();
-
-        // Razor-sharp triangular inner counter (pure straight lines & acute vertices!)
-        const triTopY = top + sh * 3.15;
-        const triBotL = l + sw * 1.24;
-        if (triBotL < stemL - 1 && triTopY < barT - 1) {
-          ctx.moveTo(stemL, triTopY);
-          ctx.lineTo(triBotL, barT);
-          ctx.lineTo(stemL, barT);
-          ctx.closePath();
-        }
-        ctx.fill('evenodd');
-      } else if (ch === '3') {
-        // Rounded outer arches & right bends, razor-sharp inner waist notch & left openings
-        const midY = -digitH * 0.01;
-        const midT = midY - sh * 0.48;
-        const midB = midY + sh * 0.48;
-        const midL = cx - digitW * 0.18;
-        const rCorner = Math.min(ro * 0.62, digitW * 0.34);
-
-        ctx.moveTo(l + sw * 0.08, top + ro * 0.58);
-        ctx.bezierCurveTo(l + sw * 0.06, top - digitH * 0.008, r, top - digitH * 0.008, r, top + ro);
-        ctx.lineTo(r, midY - rCorner * 0.55);
-        // Smooth outer waist dip on right edge
-        ctx.quadraticCurveTo(r, midY, r - sw * 0.36, midY);
-        ctx.quadraticCurveTo(r, midY, r, midY + rCorner * 0.55);
-        ctx.lineTo(r, bot - ro);
-        ctx.bezierCurveTo(r, bot + digitH * 0.008, l + sw * 0.04, bot + digitH * 0.008, l + sw * 0.06, bot - ro * 0.58);
-        // Sharp bottom-left tip returning into sharp inner bottom counter
-        ctx.lineTo(l + sw, bot - ro * 0.58);
-        ctx.lineTo(l + sw, bot - sh - ri * 0.2);
-        ctx.lineTo(r - sw, bot - sh - ri * 0.2);
-        ctx.lineTo(r - sw, midB);
-        ctx.lineTo(midL, midB);
-        // Crisp vertical end on middle tongue
-        ctx.lineTo(midL, midT);
-        ctx.lineTo(r - sw, midT);
-        ctx.lineTo(r - sw, top + sh + ri * 0.2);
-        ctx.lineTo(l + sw, top + sh + ri * 0.2);
-        ctx.lineTo(l + sw, top + ro * 0.58);
-        ctx.closePath();
-        ctx.fill();
-      } else if (ch === '5') {
-        // Sharp top-right bar, sharp upper-left inner corner & lower jaw; rounded outer belly
-        const midY = -digitH * 0.05;
-        const midT = midY - sh * 0.5;
-        const midB = midY + sh * 0.5;
-        const rCorner = Math.min(ro * 0.85, digitW * 0.42);
-
-        ctx.moveTo(r, top);
-        ctx.lineTo(r, top + sh);
-        ctx.lineTo(l + sw, top + sh);
-        // Sharp inner corner down left vertical spine
-        ctx.lineTo(l + sw, midT);
-        ctx.lineTo(r - rCorner * 0.72, midT);
-        ctx.bezierCurveTo(r, midT, r, midT + rCorner * 0.55, r, midT + rCorner * 1.1);
-        ctx.lineTo(r, bot - ro);
-        ctx.bezierCurveTo(r, bot + digitH * 0.008, l + sw * 0.04, bot + digitH * 0.008, l + sw * 0.04, bot - ro * 0.58);
-        // Sharp lower-left open end
-        ctx.lineTo(l + sw, bot - ro * 0.58);
-        ctx.lineTo(l + sw, bot - sh - ri * 0.2);
-        ctx.lineTo(r - sw, bot - sh - ri * 0.2);
-        ctx.lineTo(r - sw, midB);
-        ctx.lineTo(l + sw * 0.25, midB);
-        ctx.quadraticCurveTo(l, midB, l, midB - sh * 0.45);
-        ctx.lineTo(l, top + sh * 0.45);
-        ctx.quadraticCurveTo(l, top, l + sw * 0.35, top);
-        ctx.closePath();
-        ctx.fill();
-      } else if (ch === '6') {
-        // Smooth outer top/left/bottom arches, crisp upper-right opening, sharp inner lower counter
-        const midT = -digitH * 0.07;
-        const il = l + sw;
-        const ir = r - sw;
-        const it = midT + sh;
-        const ib = bot - sh;
-
-        ctx.moveTo(r - sw * 0.08, top + ro * 0.62);
-        ctx.bezierCurveTo(r - sw * 0.08, top - digitH * 0.008, l, top - digitH * 0.008, l, top + ro);
-        ctx.lineTo(l, bot - ro);
-        ctx.bezierCurveTo(l, bot + digitH * 0.008, r, bot + digitH * 0.008, r, bot - ro);
-        ctx.lineTo(r, midT + ro * 0.8);
-        ctx.bezierCurveTo(r, midT - digitH * 0.008, il, midT - digitH * 0.008, il, midT + sh * 0.72);
-        ctx.lineTo(il, top + sh + ri * 0.15);
-        ctx.lineTo(ir, top + sh + ri * 0.15);
-        ctx.lineTo(ir, top + ro * 0.62);
-        ctx.closePath();
-
-        // Crisp narrow lower counter
-        ctx.moveTo(il, it + ri);
-        ctx.lineTo(il + ri * 0.4, it);
-        ctx.lineTo(ir - ri * 0.4, it);
-        ctx.lineTo(ir, it + ri);
-        ctx.lineTo(ir, ib - ri);
-        ctx.lineTo(ir - ri * 0.4, ib);
-        ctx.lineTo(il + ri * 0.4, ib);
-        ctx.lineTo(il, ib - ri);
-        ctx.closePath();
-        ctx.fill('evenodd');
-      }
-    };
-
     for (let i = 0; i < text.length; i++) {
-      drawDigit(text[i], -totalW * 0.5 + i * (digitW + gap));
+      traceDigitPath(text[i], -totalW * 0.5 + i * (w + gap));
+      ctx.fill('evenodd');
     }
     ctx.restore();
   }
@@ -1420,19 +1437,18 @@ export class RoadRenderer {
     this.pedSignalState = pedSignal;
 
     // Geometry shared by stop-line braking & persistent crosswalk pedestrian state machine
-    // Convert camera-space guide position/length into world-space when guideLinkedScale is active
     const linkScale = getGuideLinkScale(cfg);
     const cwInterval = Math.max(500, cfg.crosswalkInterval);
     const cwW = Math.min(cfg.crosswalkWidth, 600);
     const rad = (cfg.angleDeg * Math.PI) / 180;
-    const guideLocalXCam =
-      (cfg.guideOffsetX - cfg.offsetX) * Math.cos(rad) +
-      (cfg.guideOffsetY - cfg.offsetY) * Math.sin(rad);
-    const guideLocalX = guideLocalXCam / linkScale;
+    const guideLocalX =
+      ((cfg.guideOffsetX - cfg.offsetX) * Math.cos(rad) +
+        (cfg.guideOffsetY - cfg.offsetY) * Math.sin(rad)) /
+      linkScale;
     const guideHalfL =
       (cfg.guideLength * Math.max(0.5, Math.min(5.0, cfg.guideScale ?? 1)) * 0.5) / linkScale;
     const guideFrontX = guideLocalX - guideHalfL;
-    const STOP_CLEARANCE = 18;
+    const STOP_CLEARANCE = 18 / linkScale;
     const targetStopX = guideFrontX - STOP_CLEARANCE;
     const stopBaseOffset = cwW * 0.5 + 58;
     const upcomingK = Math.floor((targetStopX - (this.scrollPos + stopBaseOffset) + 1.5) / cwInterval);
@@ -1558,7 +1574,7 @@ export class RoadRenderer {
 
     if (!signalControlled || targetSpeed <= 0.5) {
       this.currentSpeed = targetSpeed;
-      stepDist = (this.currentSpeed * safeDt) / linkScale;
+      stepDist = this.currentSpeed * safeDt;
     } else {
       const isManualRed = cfg.trafficLightPhase === 'red';
       // HARD HOLD: treat active crossing pedestrian on crosswalk strictly like red even if vehicle light turned green!
@@ -1579,15 +1595,15 @@ export class RoadRenderer {
           } else {
             this.currentSpeed = Math.min(desired, this.currentSpeed + accel * safeDt);
           }
-          stepDist = Math.min(distToStop, (this.currentSpeed * safeDt) / linkScale);
+          stepDist = Math.min(distToStop, this.currentSpeed * safeDt);
         } else if (isManualRed) {
           // Manual red far from crosswalk: still come to a smooth stop immediately
           this.currentSpeed = Math.max(0, this.currentSpeed - 460 * safeDt);
-          stepDist = (this.currentSpeed * safeDt) / linkScale;
+          stepDist = this.currentSpeed * safeDt;
         } else {
           // Auto red / pedestrian ahead off-screen: cruise until entering brake window
           this.currentSpeed = Math.min(targetSpeed, this.currentSpeed + 360 * safeDt);
-          stepDist = (this.currentSpeed * safeDt) / linkScale;
+          stepDist = this.currentSpeed * safeDt;
         }
       } else if (signalPhase === 'yellow') {
         if (screenDistToStop <= 1.5) {
@@ -1600,15 +1616,15 @@ export class RoadRenderer {
           } else {
             this.currentSpeed = Math.min(desired, this.currentSpeed + 220 * safeDt);
           }
-          stepDist = Math.min(distToStop, (this.currentSpeed * safeDt) / linkScale);
+          stepDist = Math.min(distToStop, this.currentSpeed * safeDt);
         } else {
           this.currentSpeed = Math.min(targetSpeed, this.currentSpeed + 340 * safeDt);
-          stepDist = (this.currentSpeed * safeDt) / linkScale;
+          stepDist = this.currentSpeed * safeDt;
         }
       } else {
         // Green AND zero crossing pedestrians on crosswalk: accelerate smoothly back to target speed
         this.currentSpeed = Math.min(targetSpeed, this.currentSpeed + 380 * safeDt);
-        stepDist = (this.currentSpeed * safeDt) / linkScale;
+        stepDist = this.currentSpeed * safeDt;
       }
     }
 
@@ -1695,7 +1711,7 @@ export class RoadRenderer {
       Math.hypot(cfg.guideOffsetX, cfg.guideOffsetY)
     );
     const diag = Math.hypot(w / zoom, h / zoom) + maxOffset * 2 + 320;
-    const halfSpan = (diag / linkScale) * 0.68;
+    const halfSpan = (diag * 0.68) / linkScale;
     const roadHalfW = cfg.roadWidth * 0.5;
     const rad = (cfg.angleDeg * Math.PI) / 180;
     const scroll = this.scrollPos;
@@ -1728,7 +1744,7 @@ export class RoadRenderer {
     ctx.translate(w * 0.5, h * 0.5);
     ctx.scale(zoom, zoom);
 
-    // Transform to road local world frame scaled proportionally to vehicle guide when guideLinkedScale is ON
+    // Transform to road local world frame (guideLinkedScale scales the entire road/props world together)
     ctx.save();
     ctx.translate(cfg.offsetX, cfg.offsetY);
     ctx.rotate(rad);
@@ -3211,7 +3227,7 @@ export class RoadRenderer {
 
     ctx.save();
 
-    // 1. Flowerbeds / Ornamental Shrubs (cached granular foliage + multi-color blossom sprites)
+    // 1. Flowerbeds / Ornamental Shrubs (cached granular blossom sprites)
     if (cfg.showShrubs && shrubSprites.length > 0) {
       const interval = Math.max(90, cfg.shrubInterval);
       const sz = Math.max(0.5, Math.min(6.0, cfg.shrubSize));
@@ -3623,7 +3639,7 @@ export class RoadRenderer {
       }
     }
 
-    // 3. Street Trees (up to 5.0x scale so canopies can dramatically overhang guardrails/shoulders)
+    // 3. Street Trees (cached botanical foliage up to 8.0x scale)
     if (cfg.showTrees && treeSprites.length > 0) {
       const interval = Math.max(180, cfg.treeInterval);
       const sz = Math.max(0.5, Math.min(8.0, cfg.treeSize));

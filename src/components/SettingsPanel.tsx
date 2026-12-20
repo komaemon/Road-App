@@ -375,15 +375,15 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               onChange={(showGuide) => onUpdate({ showGuide })}
             />
             <ToggleRow
-              label={`ガイド連動スケール（現在 ${getGuideLinkScale(config).toFixed(2)}x）`}
+              label="ガイド連動スケール"
               checked={config.guideLinkedScale}
               onChange={(guideLinkedScale) => onUpdate({ guideLinkedScale })}
             />
-            {config.guideLinkedScale && (
-              <p className="text-[10px] text-amber-300/80 -mt-0.5">
-                ガイドサイズに合わせて道路・標示・設備・歩行者・走行跡を自動同期します（各スライダーは微調整倍率）
-              </p>
-            )}
+            <p className="-mt-1 text-[10px] leading-relaxed text-zinc-500">
+              {config.guideLinkedScale
+                ? `ガイドサイズ連動中（現在 ${getGuideLinkScale(config).toFixed(2)}x）: 各スライダーは微調整倍率として動作します`
+                : 'OFF: ガイド枠を変更しても道路・設備のサイズは変わりません'}
+            </p>
             {config.showGuide && (
               <>
                 <SliderNumberField
