@@ -1,4 +1,4 @@
-export const APP_VERSION = 'v1.4';
+export const APP_VERSION = 'v2.0';
 export const MAX_HISTORY = 5;
 
 export type CenterLineType = 'solid' | 'dashed' | 'double_yellow' | 'none';
@@ -9,11 +9,12 @@ export type WeatherMode = 'none' | 'rain' | 'snow' | 'sleet';
 
 export interface RoadConfig {
   // Drive & Orientation
-  speed: number; // px/sec equivalent display speed (0 - 1600, or negative? keep 0..1600 with pause toggle; actually allow 0..1800)
+  speed: number; // px/sec equivalent display speed (0 - 1800)
   angleDeg: number; // -180 .. +180, 0 = Left
   offsetX: number; // world px offset from center
   offsetY: number; // world px offset from center
   cameraZoom: number; // 0.5 .. 2.5 whole-camera zoom multiplier
+  autoHideSeconds: number; // 5 .. 120 seconds (default 20)
   isPlaying: boolean;
 
   // Vehicle Guide
@@ -25,6 +26,10 @@ export interface RoadConfig {
   guideWidth: number; // px
   guideColor: string;
   guideOpacity: number; // 0 .. 1
+
+  // Vehicle-Linked Trail (rain spray & snow tire ruts)
+  showVehicleTrail: boolean;
+  trailIntensity: number; // 0 .. 1
 
   // Road Geometry & Markings
   laneCount: 1 | 2 | 3 | 4;
@@ -79,10 +84,24 @@ export interface RoadConfig {
   sunColor: string; // #rrggbb
   sunAngleDeg: number; // -180 .. +180 (azimuth, 0 = Left)
 
-  // Weather Effects
+  // Weather Effects & Snow Accumulation
   weatherMode: WeatherMode;
   rainAmount: number; // 0 .. 1
   snowAmount: number; // 0 .. 1
+  snowAccumulation: number; // 0 .. 1 (1.0 = thick near-white blanket across road, markings, puddles & shoulders)
+
+  // Roadside Structures (trees, shrubs, utility poles / cabinets / lamps)
+  roadsideOffset: number; // 0 .. 220 px outward distance beyond road edge / shoulder
+  showTrees: boolean;
+  treeInterval: number; // 180 .. 900 px
+  treeSize: number; // 0.5 .. 2.0
+  treeColor: string; // #rrggbb
+  showShrubs: boolean;
+  shrubInterval: number; // 90 .. 600 px
+  shrubSize: number; // 0.5 .. 2.0
+  showUtilities: boolean;
+  utilityInterval: number; // 260 .. 1200 px
+  utilitySize: number; // 0.5 .. 2.0
 }
 
 export interface RoadPreset {
@@ -107,6 +126,7 @@ export const DEFAULT_CONFIG: RoadConfig = {
   offsetX: 0,
   offsetY: 0,
   cameraZoom: 1.0,
+  autoHideSeconds: 20,
   isPlaying: true,
 
   showGuide: true,
@@ -117,6 +137,9 @@ export const DEFAULT_CONFIG: RoadConfig = {
   guideWidth: 118,
   guideColor: '#eab308',
   guideOpacity: 0.72,
+
+  showVehicleTrail: true,
+  trailIntensity: 0.78,
 
   laneCount: 2,
   roadWidth: 520,
@@ -168,6 +191,19 @@ export const DEFAULT_CONFIG: RoadConfig = {
   weatherMode: 'none',
   rainAmount: 0.0,
   snowAmount: 0.0,
+  snowAccumulation: 0.0,
+
+  roadsideOffset: 46,
+  showTrees: true,
+  treeInterval: 340,
+  treeSize: 1.0,
+  treeColor: '#3a5a3a',
+  showShrubs: true,
+  shrubInterval: 180,
+  shrubSize: 1.0,
+  showUtilities: true,
+  utilityInterval: 520,
+  utilitySize: 1.0,
 };
 
 export const PRESETS: RoadPreset[] = [
@@ -470,6 +506,7 @@ export function sanitizeConfig(raw: unknown): RoadConfig {
     offsetX: asNum(src.offsetX, d.offsetX, -1000, 1000),
     offsetY: asNum(src.offsetY, d.offsetY, -1000, 1000),
     cameraZoom: asNum(src.cameraZoom, d.cameraZoom, 0.5, 2.5),
+    autoHideSeconds: asNum(src.autoHideSeconds, d.autoHideSeconds, 5, 120),
     isPlaying: asBool(src.isPlaying, d.isPlaying),
 
     showGuide: asBool(src.showGuide, d.showGuide),
@@ -480,6 +517,9 @@ export function sanitizeConfig(raw: unknown): RoadConfig {
     guideWidth: asNum(src.guideWidth, d.guideWidth, 40, 400),
     guideColor: asColor(src.guideColor, d.guideColor),
     guideOpacity: asNum(src.guideOpacity, d.guideOpacity, 0.1, 1),
+
+    showVehicleTrail: asBool(src.showVehicleTrail, d.showVehicleTrail),
+    trailIntensity: asNum(src.trailIntensity, d.trailIntensity, 0, 1),
 
     laneCount,
     roadWidth: asNum(src.roadWidth, d.roadWidth, 180, 1200),
@@ -531,5 +571,18 @@ export function sanitizeConfig(raw: unknown): RoadConfig {
     weatherMode,
     rainAmount: asNum(src.rainAmount, d.rainAmount, 0, 1),
     snowAmount: asNum(src.snowAmount, d.snowAmount, 0, 1),
+    snowAccumulation: asNum(src.snowAccumulation, d.snowAccumulation, 0, 1),
+
+    roadsideOffset: asNum(src.roadsideOffset, d.roadsideOffset, 0, 220),
+    showTrees: asBool(src.showTrees, d.showTrees),
+    treeInterval: asNum(src.treeInterval, d.treeInterval, 180, 900),
+    treeSize: asNum(src.treeSize, d.treeSize, 0.5, 2.0),
+    treeColor: asColor(src.treeColor, d.treeColor),
+    showShrubs: asBool(src.showShrubs, d.showShrubs),
+    shrubInterval: asNum(src.shrubInterval, d.shrubInterval, 90, 600),
+    shrubSize: asNum(src.shrubSize, d.shrubSize, 0.5, 2.0),
+    showUtilities: asBool(src.showUtilities, d.showUtilities),
+    utilityInterval: asNum(src.utilityInterval, d.utilityInterval, 260, 1200),
+    utilitySize: asNum(src.utilitySize, d.utilitySize, 0.5, 2.0),
   };
 }

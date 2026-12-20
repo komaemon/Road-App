@@ -1,4 +1,4 @@
-const CACHE_NAME = 'road-display-v1.4';
+const CACHE_NAME = 'road-display-v2.0';
 const PRECACHE_URLS = [
   './',
   './index.html',

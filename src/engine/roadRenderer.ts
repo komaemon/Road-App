@@ -140,6 +140,8 @@ interface CachedTextures {
   puddleKey: string;
   puddleDarkCanvas: HTMLCanvasElement;
   puddleReflectCanvas: HTMLCanvasElement;
+
+  snowCanvas: HTMLCanvasElement;
 }
 
 const ASPHALT_SIZE = 512;
@@ -155,6 +157,30 @@ const PUDDLE_GEN_W = 384;
 const PUDDLE_GEN_H = 192;
 const PUDDLE_DRAW_W = 1024;
 const PUDDLE_DRAW_H = 512;
+const SNOW_SIZE = 512;
+
+function slotHash(index: number, seed: number): number {
+  let h = (Math.imul(index | 0, 374761393) + Math.imul(seed | 0, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function shadeRgb(rgb: RgbColor, factor: number): RgbColor {
+  // factor in [-1, 1]; negative darkens, positive brightens
+  if (factor < 0) {
+    const t = 1 + factor;
+    return {
+      r: Math.max(0, Math.round(rgb.r * t)),
+      g: Math.max(0, Math.round(rgb.g * t)),
+      b: Math.max(0, Math.round(rgb.b * t)),
+    };
+  }
+  return {
+    r: Math.min(255, Math.round(rgb.r + (255 - rgb.r) * factor)),
+    g: Math.min(255, Math.round(rgb.g + (255 - rgb.g) * factor)),
+    b: Math.min(255, Math.round(rgb.b + (255 - rgb.b) * factor)),
+  };
+}
 
 function makeCanvas(w: number, h: number): HTMLCanvasElement {
   const c = document.createElement('canvas');
@@ -747,6 +773,37 @@ function buildPuddleTiles(
   return { darkCanvas, reflectCanvas };
 }
 
+function buildSnowTile(): HTMLCanvasElement {
+  const canvas = makeCanvas(SNOW_SIZE, SNOW_SIZE);
+  const ctx = canvas.getContext('2d', { alpha: false })!;
+  const img = ctx.createImageData(SNOW_SIZE, SNOW_SIZE);
+  const data = img.data;
+  const rng = mulberry32(55213);
+  const nMacro = createPeriodicNoise(6, 711);
+  const nMid = createPeriodicNoise(16, 822);
+  const nFine = createPeriodicNoise(44, 933);
+
+  for (let y = 0; y < SNOW_SIZE; y++) {
+    const v = y / SNOW_SIZE;
+    for (let x = 0; x < SNOW_SIZE; x++) {
+      const u = x / SNOW_SIZE;
+      // Soft wind-blown snowdrift contours with crisp crystalline sparkle
+      const drift = nMacro(u, v) * 0.56 + nMid(u, v) * 0.30 + nFine(u, v) * 0.14;
+      const shade = 224 + drift * 28 + (rng() - 0.5) * 8;
+      const sparkle = rng() > 0.986 ? 18 : 0;
+      const idx = (y * SNOW_SIZE + x) * 4;
+      // Cool winter powder shadow tint in troughs -> pure crisp white on crests
+      const cool = (1 - drift) * 9;
+      data[idx] = Math.max(210, Math.min(255, Math.round(shade - cool + sparkle)));
+      data[idx + 1] = Math.max(216, Math.min(255, Math.round(shade - cool * 0.45 + sparkle)));
+      data[idx + 2] = Math.max(228, Math.min(255, Math.round(shade + cool * 0.35 + sparkle)));
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
 export class RoadRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -792,6 +849,7 @@ export class RoadRenderer {
       puddleKey: '',
       puddleDarkCanvas: makeCanvas(PUDDLE_GEN_W, PUDDLE_GEN_H),
       puddleReflectCanvas: makeCanvas(PUDDLE_GEN_W, PUDDLE_GEN_H),
+      snowCanvas: buildSnowTile(),
     };
 
     const rng = mulberry32(7719);
@@ -1416,8 +1474,31 @@ export class RoadRenderer {
 
     ctx.restore(); // end asphalt clip
 
-    // 10. Shoulder Hardware (Concrete Curb / W-beam Guardrail)
-    this.drawShoulders(ctx, halfSpan, roadHalfW, scroll, cfg.shoulderStyle);
+    // 9.5. Progressive Snow Accumulation Blanket (v2.0: 1.0 covers road, markings, puddles & verges almost pure white)
+    const snowAcc = Math.max(0, Math.min(1, cfg.snowAccumulation ?? 0));
+    if (snowAcc > 0.01) {
+      this.drawSnowAccumulation(ctx, halfSpan, roadHalfW, scroll, snowAcc, sunRgb, sunSoft);
+    }
+
+    // 10. Shoulder Hardware (Concrete Curb / W-beam Guardrail) + snow caps
+    this.drawShoulders(ctx, halfSpan, roadHalfW, scroll, cfg.shoulderStyle, snowAcc);
+
+    // 10.5. Roadside Structures (Street Trees, Shrubs, Utility Poles/Wires/Cabinets/Streetlights)
+    if (cfg.showTrees || cfg.showShrubs || cfg.showUtilities) {
+      this.drawRoadsideStructures(
+        ctx,
+        halfSpan,
+        roadHalfW,
+        scroll,
+        cfg,
+        snowAcc,
+        sunRad,
+        rad,
+        sunRaw,
+        sunSoft,
+        sunRgb
+      );
+    }
 
     // 11. Speed-Linked Motion Streaks / Shoulder Speed Lines
     if (cfg.motionStreaksIntensity > 0.02 && cfg.speed > 40) {
@@ -1443,6 +1524,28 @@ export class RoadRenderer {
     }
 
     ctx.restore(); // end road rotation/translation
+
+    // 11.25. Vehicle Guide-Linked Trail (rain rooster-tail spray & snow tire ruts behind guide frame)
+    if (cfg.showVehicleTrail && (cfg.trailIntensity ?? 0) > 0.01) {
+      const snowTrailW = Math.min(1, Math.max(snowAcc * 1.15, activeSnow * 0.6));
+      if (activeRain > 0.03 || snowTrailW > 0.05) {
+        ctx.save();
+        ctx.translate(cfg.guideOffsetX, cfg.guideOffsetY);
+        ctx.rotate(rad);
+        this.drawVehicleTrail(
+          ctx,
+          cfg,
+          diag * 0.75,
+          scroll,
+          activeRain,
+          snowTrailW,
+          snowAcc,
+          sunRgb,
+          sunSoft
+        );
+        ctx.restore();
+      }
+    }
 
     // 11.5. Airborne Precipitation (Rain streaks & Snowflakes synced with cameraZoom and travel angle)
     if (activeRain > 0.01 || activeSnow > 0.01) {
@@ -1678,18 +1781,541 @@ export class RoadRenderer {
     ctx.restore();
   }
 
+  private drawSnowAccumulation(
+    ctx: CanvasRenderingContext2D,
+    halfSpan: number,
+    roadHalfW: number,
+    scroll: number,
+    snowAcc: number,
+    sunRgb: RgbColor,
+    sunSoft: number
+  ): void {
+    const snowPat = ctx.createPattern(this.cache.snowCanvas, 'repeat');
+    const vergeAlpha = Math.min(0.985, Math.pow(snowAcc, 0.72) * 1.15);
+    const roadAlpha = Math.min(0.97, Math.pow(Math.max(0, snowAcc - 0.04) / 0.96, 1.08) * 0.98);
+    // Slight warm/cool ambient tint over thick snow matching sunlight color without dulling pure white look
+    const tint = mixRgb({ r: 246, g: 249, b: 253 }, sunRgb, 0.08 + sunSoft * 0.14);
+
+    ctx.save();
+
+    if (snowPat) {
+      const sm = new DOMMatrix().translate(scroll % SNOW_SIZE, -SNOW_SIZE * 0.5);
+      snowPat.setTransform(sm);
+
+      // Outer verges & sidewalks accumulate snow faster and thicker
+      if (vergeAlpha > 0.01) {
+        ctx.globalAlpha = vergeAlpha;
+        ctx.fillStyle = snowPat;
+        ctx.fillRect(-halfSpan, -halfSpan, halfSpan * 2, halfSpan - roadHalfW + 2);
+        ctx.fillRect(-halfSpan, roadHalfW - 2, halfSpan * 2, halfSpan - roadHalfW + 2);
+      }
+
+      // Main carriageway, markings, cracks & puddles
+      if (roadAlpha > 0.01) {
+        ctx.globalAlpha = roadAlpha;
+        ctx.fillStyle = snowPat;
+        ctx.fillRect(-halfSpan, -roadHalfW, halfSpan * 2, roadHalfW * 2);
+      }
+    }
+
+    // Extra snowy bank drifting in from both road edges at light-to-medium accumulation
+    const edgeBankAlpha = Math.min(0.92, snowAcc * 1.25);
+    const bankDepth = Math.min(roadHalfW, 44 + snowAcc * (roadHalfW * 0.95));
+    const topGrad = ctx.createLinearGradient(0, -roadHalfW, 0, -roadHalfW + bankDepth);
+    topGrad.addColorStop(0, `rgba(${tint.r}, ${tint.g}, ${tint.b}, ${edgeBankAlpha.toFixed(3)})`);
+    topGrad.addColorStop(1, `rgba(${tint.r}, ${tint.g}, ${tint.b}, 0)`);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = topGrad;
+    ctx.fillRect(-halfSpan, -roadHalfW, halfSpan * 2, bankDepth);
+
+    const botGrad = ctx.createLinearGradient(0, roadHalfW, 0, roadHalfW - bankDepth);
+    botGrad.addColorStop(0, `rgba(${tint.r}, ${tint.g}, ${tint.b}, ${edgeBankAlpha.toFixed(3)})`);
+    botGrad.addColorStop(1, `rgba(${tint.r}, ${tint.g}, ${tint.b}, 0)`);
+    ctx.fillStyle = botGrad;
+    ctx.fillRect(-halfSpan, roadHalfW - bankDepth, halfSpan * 2, bankDepth);
+
+    // Near maximum (0.78..1.0), blend smoothly into an almost pure-white snow blanket
+    if (snowAcc > 0.72) {
+      const whiteout = Math.min(0.76, Math.pow((snowAcc - 0.72) / 0.28, 1.35) * 0.76);
+      ctx.fillStyle = `rgba(${Math.min(255, tint.r + 4)}, ${Math.min(255, tint.g + 4)}, ${Math.min(255, tint.b + 2)}, ${whiteout.toFixed(3)})`;
+      ctx.fillRect(-halfSpan, -halfSpan, halfSpan * 2, halfSpan * 2);
+    }
+
+    ctx.restore();
+  }
+
+  private drawVehicleTrail(
+    ctx: CanvasRenderingContext2D,
+    cfg: RoadConfig,
+    spanBack: number,
+    scroll: number,
+    rainWeight: number,
+    snowWeight: number,
+    snowAcc: number,
+    sunRgb: RgbColor,
+    sunSoft: number
+  ): void {
+    const intensity = Math.max(0, Math.min(1, cfg.trailIntensity ?? 0.78));
+    const gScale = Math.max(0.5, Math.min(2.5, cfg.guideScale ?? 1));
+    const gl = cfg.guideLength * gScale;
+    const gw = cfg.guideWidth * gScale;
+    const hl = gl * 0.5;
+    const trackHalfW = gw * 0.36;
+    const frontX = -hl * 0.42;
+    const rearX = hl * 0.52;
+    const rutW = Math.max(10, Math.min(34, gw * 0.165));
+    const speedNorm = Math.min(1, Math.max(0, cfg.speed) / 900);
+
+    ctx.save();
+
+    // 1. Snow Tire Ruts (carved dual tracks trailing backward from vehicle guide)
+    if (snowWeight > 0.05) {
+      const rutAlpha = Math.min(0.9, snowWeight * intensity * 0.88);
+      // Darker asphalt/slush peek at moderate snow, cool icy blue-grey trough on thick white snow
+      const troughRgb = mixRgb({ r: 44, g: 50, b: 60 }, { r: 158, g: 174, b: 194 }, Math.min(1, snowAcc * 1.1));
+      const bermRgb = mixRgb({ r: 242, g: 247, b: 252 }, sunRgb, 0.08 + sunSoft * 0.12);
+
+      for (const side of [-1, 1]) {
+        const ty = side * trackHalfW;
+        // Soft pushed-up snow ridges along both edges of the carved tire rut
+        ctx.fillStyle = `rgba(${bermRgb.r}, ${bermRgb.g}, ${bermRgb.b}, ${Math.min(0.92, rutAlpha * 0.92).toFixed(3)})`;
+        ctx.fillRect(frontX, ty - rutW * 0.86, spanBack, rutW * 0.34);
+        ctx.fillRect(frontX, ty + rutW * 0.52, spanBack, rutW * 0.34);
+
+        // Recessed cool-shadowed compacted rut trough fading softly far behind
+        const rGrad = ctx.createLinearGradient(rearX, 0, rearX + spanBack * 0.85, 0);
+        rGrad.addColorStop(0, `rgba(${troughRgb.r}, ${troughRgb.g}, ${troughRgb.b}, ${rutAlpha.toFixed(3)})`);
+        rGrad.addColorStop(0.55, `rgba(${troughRgb.r}, ${troughRgb.g}, ${troughRgb.b}, ${(rutAlpha * 0.84).toFixed(3)})`);
+        rGrad.addColorStop(1, `rgba(${troughRgb.r}, ${troughRgb.g}, ${troughRgb.b}, ${(rutAlpha * 0.28).toFixed(3)})`);
+        ctx.fillStyle = rGrad;
+        ctx.fillRect(frontX, ty - rutW * 0.5, spanBack, rutW);
+
+        // Inner tire shadow line for crisp depth
+        ctx.fillStyle = `rgba(38, 48, 62, ${(rutAlpha * 0.36).toFixed(3)})`;
+        ctx.fillRect(frontX, ty - rutW * 0.22, spanBack * 0.92, rutW * 0.44);
+
+        // Scrolling tire tread marks inside rut synced with road scrollPos
+        const treadPitch = Math.max(16, rutW * 0.95);
+        const treadOff = ((scroll % treadPitch) + treadPitch) % treadPitch;
+        ctx.fillStyle = `rgba(28, 36, 48, ${(rutAlpha * 0.38).toFixed(3)})`;
+        for (let tx = rearX + treadOff; tx < rearX + spanBack * 0.8; tx += treadPitch) {
+          ctx.fillRect(tx, ty - rutW * 0.42, Math.max(2.5, treadPitch * 0.24), rutW * 0.84);
+        }
+
+        // Kicked-up snow powder puffs flying off rear wheel while moving
+        if (cfg.speed > 18) {
+          const puffCount = 8;
+          for (let p = 0; p < puffCount; p++) {
+            const phase = ((this.weatherTime * (1.2 + speedNorm * 1.8) + p / puffCount + (side > 0 ? 0.37 : 0)) % 1);
+            const px = rearX + phase * (70 + speedNorm * 230) * gScale;
+            const spread = (Math.sin(p * 3.7 + side) * 0.5 + side * 0.16) * (6 + phase * 34) * gScale;
+            const pr = (4 + phase * 18) * gScale * (0.75 + snowWeight * 0.35);
+            const pa = (1 - phase) * (1 - phase) * rutAlpha * (0.34 + speedNorm * 0.26);
+            ctx.fillStyle = `rgba(${bermRgb.r}, ${bermRgb.g}, ${bermRgb.b}, ${pa.toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(px, ty + spread, pr, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+    }
+
+    // 2. Rain Rooster-Tail Spray, Mist Plumes & Rear Wake Ripples
+    if (rainWeight > 0.03) {
+      const sprayRgb = mixRgb({ r: 222, g: 232, b: 245 }, sunRgb, 0.22 + sunSoft * 0.34);
+      const sprayAlpha = Math.min(0.72, rainWeight * intensity * (0.42 + speedNorm * 0.55));
+      const sprayLen = (110 + speedNorm * 380) * gScale * (0.7 + rainWeight * 0.45);
+
+      for (const side of [-1, 1]) {
+        const ty = side * trackHalfW;
+        // Faint tire wet wake track running all the way back
+        const wGrad = ctx.createLinearGradient(frontX, 0, rearX + spanBack * 0.72, 0);
+        wGrad.addColorStop(0, `rgba(18, 26, 38, ${(sprayAlpha * 0.38).toFixed(3)})`);
+        wGrad.addColorStop(0.5, `rgba(18, 26, 38, ${(sprayAlpha * 0.2).toFixed(3)})`);
+        wGrad.addColorStop(1, 'rgba(18, 26, 38, 0)');
+        ctx.fillStyle = wGrad;
+        ctx.fillRect(frontX, ty - rutW * 0.52, spanBack * 0.75, rutW * 1.04);
+
+        // Tapered V-shaped rooster-tail spray plume behind rear tire
+        const spreadEnd = (26 + speedNorm * 34) * gScale;
+        const pGrad = ctx.createLinearGradient(rearX, ty, rearX + sprayLen, ty);
+        pGrad.addColorStop(0, `rgba(${sprayRgb.r}, ${sprayRgb.g}, ${sprayRgb.b}, ${(sprayAlpha * 0.62).toFixed(3)})`);
+        pGrad.addColorStop(0.38, `rgba(${sprayRgb.r}, ${sprayRgb.g}, ${sprayRgb.b}, ${(sprayAlpha * 0.32).toFixed(3)})`);
+        pGrad.addColorStop(1, `rgba(${sprayRgb.r}, ${sprayRgb.g}, ${sprayRgb.b}, 0)`);
+        ctx.fillStyle = pGrad;
+        ctx.beginPath();
+        ctx.moveTo(rearX - 4, ty - rutW * 0.32);
+        ctx.lineTo(rearX + sprayLen, ty - spreadEnd);
+        ctx.lineTo(rearX + sprayLen, ty + spreadEnd);
+        ctx.lineTo(rearX - 4, ty + rutW * 0.32);
+        ctx.closePath();
+        ctx.fill();
+
+        // Fine animated spray streaks shooting backward from rear tires
+        ctx.strokeStyle = `rgba(${sprayRgb.r}, ${sprayRgb.g}, ${sprayRgb.b}, ${(sprayAlpha * 0.78).toFixed(3)})`;
+        ctx.lineCap = 'round';
+        for (let k = 0; k < 6; k++) {
+          const ph = ((this.weatherTime * (2.6 + speedNorm * 2.2) + k * 0.17 + (side > 0 ? 0.5 : 0)) % 1);
+          const x0 = rearX + ph * sprayLen * 0.78;
+          const len = (18 + speedNorm * 44) * (0.65 + (1 - ph) * 0.55) * gScale;
+          const fan = ((k % 3) - 1) * (6 + ph * 22) * gScale;
+          ctx.lineWidth = Math.max(0.8, (1.8 - ph * 1.1) * Math.min(1.5, gScale));
+          ctx.beginPath();
+          ctx.moveTo(x0, ty + fan * 0.55);
+          ctx.lineTo(x0 + len, ty + fan);
+          ctx.stroke();
+        }
+      }
+
+      // Subtle wake ripple arcs fanning behind vehicle rear bumper
+      ctx.lineWidth = 1.25;
+      for (let r = 0; r < 5; r++) {
+        const ph = ((this.weatherTime * (1.1 + speedNorm * 1.4) + r * 0.2) % 1);
+        const rx = rearX + ph * sprayLen * 0.85;
+        const rySpan = (trackHalfW + ph * (28 + speedNorm * 42) * gScale);
+        const ra = (1 - ph) * sprayAlpha * 0.42;
+        ctx.strokeStyle = `rgba(${sprayRgb.r}, ${sprayRgb.g}, ${sprayRgb.b}, ${ra.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.moveTo(rx + 10 * gScale, -rySpan);
+        ctx.quadraticCurveTo(rx - 14 * gScale, 0, rx + 10 * gScale, rySpan);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawRoadsideStructures(
+    ctx: CanvasRenderingContext2D,
+    halfSpan: number,
+    roadHalfW: number,
+    scroll: number,
+    cfg: RoadConfig,
+    snowAcc: number,
+    sunRad: number,
+    roadRad: number,
+    sunRaw: number,
+    sunSoft: number,
+    sunRgb: RgbColor
+  ): void {
+    const style = cfg.shoulderStyle;
+    const shoulderClear =
+      style === 'both' ? 54 : style === 'guardrail' ? 36 : style === 'curb' ? 28 : 14;
+    const baseOut = roadHalfW + shoulderClear + Math.max(0, Math.min(220, cfg.roadsideOffset ?? 46));
+
+    // Directional cast shadow vector away from sunlight angle in road-local coordinates
+    const shDirX = Math.cos(sunRad - roadRad);
+    const shDirY = Math.sin(sunRad - roadRad);
+    const shAlpha = Math.min(0.42, 0.14 + sunSoft * 0.26);
+    const treeBaseRgb = parseHexRgb(cfg.treeColor || '#3a5a3a');
+    const treeDarkRgb = shadeRgb(treeBaseRgb, -0.34);
+    const treeLightRgb = mixRgb(shadeRgb(treeBaseRgb, 0.24), sunRgb, 0.18 + sunSoft * 0.2);
+
+    ctx.save();
+
+    // 1. Shrubs / Ornamental Bushes (tucked slightly closer to road edge)
+    if (cfg.showShrubs) {
+      const interval = Math.max(90, cfg.shrubInterval);
+      const sz = Math.max(0.5, Math.min(2.0, cfg.shrubSize));
+      const startSlot = Math.floor((-halfSpan - interval - scroll) / interval);
+      const endSlot = Math.ceil((halfSpan + interval - scroll) / interval);
+
+      for (const side of [-1, 1]) {
+        const seedBase = side < 0 ? 1103 : 2207;
+        for (let slot = startSlot; slot <= endSlot; slot++) {
+          const h = slotHash(slot, seedBase);
+          if (h < 0.24) continue; // natural rhythm gaps
+          // Compute exact world x from slot index so shrubs scroll continuously without jumping
+          const wx = slot * interval + scroll + (slotHash(slot, seedBase + 13) - 0.5) * interval * 0.24;
+          if (wx < -halfSpan - 120 || wx > halfSpan + 120) continue;
+          const wy = side * (baseOut + 8 * sz + (slotHash(slot, seedBase + 29) - 0.5) * 8);
+          const rx = (15 + slotHash(slot, seedBase + 41) * 14) * sz;
+          const ry = (11 + slotHash(slot, seedBase + 53) * 8) * sz;
+
+          // Soft shadow
+          ctx.fillStyle = `rgba(6, 9, 14, ${(shAlpha * 0.72).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.ellipse(wx + shDirX * 7 * sz, wy + shDirY * 7 * sz, rx * 1.05, ry * 1.05, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Dark bush base
+          ctx.fillStyle = '#263826';
+          ctx.beginPath();
+          ctx.ellipse(wx, wy, rx, ry, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Multi-lobe midtone leaf clusters
+          ctx.fillStyle = '#3d5c38';
+          for (let l = 0; l < 4; l++) {
+            const ang = slotHash(slot * 7 + l, seedBase + 71) * Math.PI * 2;
+            const d = 0.34;
+            ctx.beginPath();
+            ctx.arc(wx + Math.cos(ang) * rx * d, wy + Math.sin(ang) * ry * d, ry * 0.62, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Sunlit crown dot
+          ctx.fillStyle = `rgba(${Math.min(255, Math.round(92 + sunRgb.r * 0.14))}, ${Math.min(255, Math.round(128 + sunRgb.g * 0.12))}, ${Math.min(255, Math.round(74 + sunRgb.b * 0.08))}, 0.68)`;
+          ctx.beginPath();
+          ctx.arc(wx - shDirX * rx * 0.22, wy - shDirY * ry * 0.22, ry * 0.42, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Snow cap on shrubs
+          if (snowAcc > 0.08) {
+            const sa = Math.min(0.95, (snowAcc - 0.05) * 1.15);
+            ctx.fillStyle = `rgba(244, 248, 253, ${sa.toFixed(3)})`;
+            ctx.beginPath();
+            ctx.ellipse(wx - shDirX * 1.5, wy - shDirY * 1.5, rx * (0.45 + snowAcc * 0.48), ry * (0.45 + snowAcc * 0.48), 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+    }
+
+    // 2. Utility Fixtures (Poles + Overhead Wires / Control Cabinets / Streetlights)
+    if (cfg.showUtilities) {
+      const interval = Math.max(260, cfg.utilityInterval);
+      const sz = Math.max(0.5, Math.min(2.0, cfg.utilitySize));
+      const startSlot = Math.floor((-halfSpan - interval - scroll) / interval);
+      const endSlot = Math.ceil((halfSpan + interval - scroll) / interval);
+
+      for (const side of [-1, 1]) {
+        const poleY = side * (baseOut + 18 * sz);
+        const wirePositions: number[] = [];
+
+        for (let slot = startSlot; slot <= endSlot; slot++) {
+          const wx = slot * interval + scroll;
+          if (wx < -halfSpan - interval || wx > halfSpan + interval) continue;
+          const kind = Math.abs(slot + (side < 0 ? 0 : 1)) % 3;
+
+          if (kind === 0) {
+            // Utility pole + steel cross-arm + overhead wire anchor
+            wirePositions.push(wx);
+            const rPole = 7.5 * sz;
+            const armLen = 36 * sz;
+
+            // Cast pole shadow
+            ctx.strokeStyle = `rgba(6, 9, 14, ${(shAlpha * 0.85).toFixed(3)})`;
+            ctx.lineWidth = 4.5 * sz;
+            ctx.beginPath();
+            ctx.moveTo(wx, poleY);
+            ctx.lineTo(wx + shDirX * 26 * sz, poleY + shDirY * 26 * sz);
+            ctx.stroke();
+
+            // Steel cross-arm perpendicular to road
+            ctx.strokeStyle = '#6c7480';
+            ctx.lineWidth = 4 * sz;
+            ctx.beginPath();
+            ctx.moveTo(wx, poleY - armLen * 0.5);
+            ctx.lineTo(wx, poleY + armLen * 0.5);
+            ctx.stroke();
+
+            // Ceramic insulators
+            ctx.fillStyle = '#d1d5db';
+            for (const iy of [-0.42, 0, 0.42]) {
+              ctx.beginPath();
+              ctx.arc(wx, poleY + armLen * iy, 2.5 * sz, 0, Math.PI * 2);
+              ctx.fill();
+            }
+
+            // Concrete pole cap
+            ctx.fillStyle = '#9ca3af';
+            ctx.beginPath();
+            ctx.arc(wx, poleY, rPole, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#4b5563';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+          } else if (kind === 1) {
+            // Electrical transformer / traffic control cabinet on concrete pad
+            const cw = 32 * sz;
+            const ch = 20 * sz;
+            ctx.fillStyle = `rgba(6, 9, 14, ${(shAlpha * 0.82).toFixed(3)})`;
+            ctx.fillRect(wx - cw * 0.5 + shDirX * 6 * sz, poleY - ch * 0.5 + shDirY * 6 * sz, cw, ch);
+
+            // Concrete base pad
+            ctx.fillStyle = '#737982';
+            ctx.fillRect(wx - cw * 0.62, poleY - ch * 0.66, cw * 1.24, ch * 1.32);
+
+            // Brushed metal cabinet body
+            ctx.fillStyle = '#5c6470';
+            ctx.fillRect(wx - cw * 0.5, poleY - ch * 0.5, cw, ch);
+            ctx.fillStyle = '#949ca8';
+            ctx.fillRect(wx - cw * 0.5, poleY - ch * 0.5, cw, 3.5 * sz);
+            // Louver vents
+            ctx.fillStyle = '#363c46';
+            for (let v = -2; v <= 2; v++) {
+              ctx.fillRect(wx + v * 4.2 * sz - 1, poleY - ch * 0.18, 2 * sz, ch * 0.42);
+            }
+            if (snowAcc > 0.08) {
+              ctx.fillStyle = `rgba(245, 249, 253, ${Math.min(0.94, snowAcc * 1.05).toFixed(3)})`;
+              ctx.fillRect(wx - cw * 0.5, poleY - ch * 0.5, cw, ch * (0.4 + snowAcc * 0.6));
+            }
+          } else {
+            // Cantilevered Streetlight Mast + soft pavement light pool
+            const armReach = (baseOut - roadHalfW + 18) * 0.92;
+            const headY = poleY - side * armReach;
+
+            // Warm light pool on road surface when light is dimmer / overcast / night
+            const glowStrength = Math.max(0.08, Math.min(0.32, (1.35 - sunRaw) * 0.24));
+            const glowR = 88 * sz;
+            const lGrad = ctx.createRadialGradient(wx, headY, 2, wx, headY, glowR);
+            lGrad.addColorStop(0, `rgba(255, 224, 152, ${glowStrength.toFixed(3)})`);
+            lGrad.addColorStop(0.55, `rgba(255, 210, 128, ${(glowStrength * 0.3).toFixed(3)})`);
+            lGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            ctx.fillStyle = lGrad;
+            ctx.beginPath();
+            ctx.arc(wx, headY, glowR, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Pole shadow & cantilever arm
+            ctx.strokeStyle = `rgba(6, 9, 14, ${(shAlpha * 0.68).toFixed(3)})`;
+            ctx.lineWidth = 3 * sz;
+            ctx.beginPath();
+            ctx.moveTo(wx + shDirX * 8 * sz, poleY + shDirY * 8 * sz);
+            ctx.lineTo(wx + shDirX * 8 * sz, headY + shDirY * 8 * sz);
+            ctx.stroke();
+
+            ctx.strokeStyle = '#9aa3af';
+            ctx.lineWidth = 3.2 * sz;
+            ctx.beginPath();
+            ctx.moveTo(wx, poleY);
+            ctx.lineTo(wx, headY);
+            ctx.stroke();
+
+            // Pole base
+            ctx.fillStyle = '#6b7280';
+            ctx.beginPath();
+            ctx.arc(wx, poleY, 5.5 * sz, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Luminaire head
+            ctx.fillStyle = '#d1d5db';
+            ctx.fillRect(wx - 6 * sz, headY - 3.5 * sz, 12 * sz, 7 * sz);
+            ctx.fillStyle = '#fef3c7';
+            ctx.beginPath();
+            ctx.arc(wx, headY, 2.8 * sz, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // Overhead power lines spanning between adjacent utility poles
+        if (wirePositions.length >= 2) {
+          ctx.strokeStyle = 'rgba(20, 24, 30, 0.42)';
+          ctx.lineWidth = 1.0;
+          const wireSpanY = [-14 * sz, 0, 14 * sz];
+          for (let i = 0; i < wirePositions.length - 1; i++) {
+            const x1 = wirePositions[i];
+            const x2 = wirePositions[i + 1];
+            const midX = (x1 + x2) * 0.5;
+            for (const wyOff of wireSpanY) {
+              ctx.beginPath();
+              ctx.moveTo(x1, poleY + wyOff);
+              ctx.quadraticCurveTo(midX, poleY + wyOff + side * 6 * sz, x2, poleY + wyOff);
+              ctx.stroke();
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Street Trees (layered scalloped top-down botanical crowns with snow caps)
+    if (cfg.showTrees) {
+      const interval = Math.max(180, cfg.treeInterval);
+      const sz = Math.max(0.5, Math.min(2.0, cfg.treeSize));
+      const startSlot = Math.floor((-halfSpan - interval - scroll) / interval);
+      const endSlot = Math.ceil((halfSpan + interval - scroll) / interval);
+
+      for (const side of [-1, 1]) {
+        const seedBase = side < 0 ? 5503 : 6619;
+        for (let slot = startSlot; slot <= endSlot; slot++) {
+          const wx = slot * interval + scroll + (side > 0 ? interval * 0.35 : 0);
+          if (wx < -halfSpan - 160 || wx > halfSpan + 160) continue;
+          const rBase = (28 + slotHash(slot, seedBase + 7) * 16) * sz;
+          const wy = side * (baseOut + 40 * sz + (slotHash(slot, seedBase + 19) - 0.5) * 18);
+
+          // Soft directional cast shadow
+          ctx.fillStyle = `rgba(6, 9, 14, ${shAlpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(wx + shDirX * 15 * sz, wy + shDirY * 15 * sz, rBase * 1.04, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Dark outer foliage ring
+          ctx.fillStyle = `rgb(${treeDarkRgb.r}, ${treeDarkRgb.g}, ${treeDarkRgb.b})`;
+          ctx.beginPath();
+          ctx.arc(wx, wy, rBase, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Scalloped outer lobes
+          ctx.fillStyle = `rgb(${treeBaseRgb.r}, ${treeBaseRgb.g}, ${treeBaseRgb.b})`;
+          const lobes = 7;
+          for (let l = 0; l < lobes; l++) {
+            const ang = (l / lobes) * Math.PI * 2 + slotHash(slot * 11 + l, seedBase + 31) * 0.45;
+            const lr = rBase * (0.44 + slotHash(slot * 13 + l, seedBase + 47) * 0.14);
+            ctx.beginPath();
+            ctx.arc(wx + Math.cos(ang) * rBase * 0.52, wy + Math.sin(ang) * rBase * 0.52, lr, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Sunlit foliage highlight cluster shifted toward sun
+          ctx.fillStyle = `rgba(${treeLightRgb.r}, ${treeLightRgb.g}, ${treeLightRgb.b}, 0.78)`;
+          for (let l = 0; l < 4; l++) {
+            const ang = Math.atan2(-shDirY, -shDirX) + (l - 1.5) * 0.55;
+            ctx.beginPath();
+            ctx.arc(
+              wx + Math.cos(ang) * rBase * 0.34,
+              wy + Math.sin(ang) * rBase * 0.34,
+              rBase * 0.36,
+              0,
+              Math.PI * 2
+            );
+            ctx.fill();
+          }
+
+          // Inner subtle depth dimple
+          ctx.fillStyle = `rgba(${treeDarkRgb.r}, ${treeDarkRgb.g}, ${treeDarkRgb.b}, 0.45)`;
+          ctx.beginPath();
+          ctx.arc(wx + shDirX * rBase * 0.16, wy + shDirY * rBase * 0.16, rBase * 0.24, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Progressive snow cap covering tree canopy up to thick winter blanket
+          if (snowAcc > 0.06) {
+            const sa = Math.min(0.96, Math.pow((snowAcc - 0.04) / 0.96, 0.85) * 1.05);
+            const sScale = 0.42 + snowAcc * 0.58;
+            ctx.fillStyle = `rgba(244, 248, 253, ${sa.toFixed(3)})`;
+            for (let l = 0; l < 6; l++) {
+              const ang = (l / 6) * Math.PI * 2 + slotHash(slot * 17 + l, seedBase + 83) * 0.4;
+              ctx.beginPath();
+              ctx.arc(
+                wx - shDirX * 2 + Math.cos(ang) * rBase * 0.36 * sScale,
+                wy - shDirY * 2 + Math.sin(ang) * rBase * 0.36 * sScale,
+                rBase * 0.42 * sScale,
+                0,
+                Math.PI * 2
+              );
+              ctx.fill();
+            }
+          }
+        }
+      }
+    }
+
+    ctx.restore();
+  }
+
   private drawShoulders(
     ctx: CanvasRenderingContext2D,
     halfSpan: number,
     roadHalfW: number,
     scroll: number,
-    style: RoadConfig['shoulderStyle']
+    style: RoadConfig['shoulderStyle'],
+    snowAcc = 0
   ): void {
     if (style === 'none') {
       // Subtle soft edge transition
       for (const side of [-1, 1]) {
         const yEdge = side * roadHalfW;
-        ctx.fillStyle = 'rgba(10, 11, 14, 0.35)';
+        ctx.fillStyle = `rgba(10, 11, 14, ${(0.35 * (1 - snowAcc * 0.7)).toFixed(3)})`;
         ctx.fillRect(-halfSpan, yEdge - 2, halfSpan * 2, 4);
       }
       return;
@@ -1721,14 +2347,20 @@ export class RoadRenderer {
         const blockLen = 96;
         const off = ((scroll % blockLen) + blockLen) % blockLen;
         const xStart = -Math.ceil(halfSpan / blockLen) * blockLen - blockLen + off;
-        ctx.fillStyle = 'rgba(22, 25, 30, 0.68)';
+        ctx.fillStyle = `rgba(22, 25, 30, ${(0.68 * (1 - snowAcc * 0.75)).toFixed(3)})`;
         for (let x = xStart; x < halfSpan + blockLen; x += blockLen) {
           ctx.fillRect(x - 1, yStart, 2, curbW);
         }
 
         // Subtle contact shadow onto road edge
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
+        ctx.fillStyle = `rgba(0, 0, 0, ${(0.32 * (1 - snowAcc * 0.65)).toFixed(3)})`;
         ctx.fillRect(-halfSpan, side === -1 ? yOuter : yOuter - 3, halfSpan * 2, 3);
+
+        // Progressive snow blanket covering concrete curb
+        if (snowAcc > 0.04) {
+          ctx.fillStyle = `rgba(244, 248, 253, ${Math.min(0.96, snowAcc * 1.15).toFixed(3)})`;
+          ctx.fillRect(-halfSpan, yStart - 1, halfSpan * 2, curbW + 2);
+        }
       }
 
       if (drawRail) {
@@ -1737,7 +2369,7 @@ export class RoadRenderer {
         const railW = 14;
 
         // Soft cast shadow beside guardrail
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+        ctx.fillStyle = `rgba(0, 0, 0, ${(0.42 * (1 - snowAcc * 0.68)).toFixed(3)})`;
         ctx.fillRect(-halfSpan, railY - railW * 0.5 + side * 4, halfSpan * 2, railW + 4);
 
         // Guardrail vertical support posts at regular spacing
@@ -1765,6 +2397,12 @@ export class RoadRenderer {
         ctx.fillStyle = '#40464e';
         for (let x = pxStart; x < halfSpan + postSpacing; x += postSpacing) {
           ctx.fillRect(x - 1.5, railY - 1.5, 3, 3);
+        }
+
+        // Progressive snow ridge piled along guardrail top beam
+        if (snowAcc > 0.04) {
+          ctx.fillStyle = `rgba(246, 249, 254, ${Math.min(0.96, snowAcc * 1.12).toFixed(3)})`;
+          ctx.fillRect(-halfSpan, railY - railW * 0.52, halfSpan * 2, railW * 1.04);
         }
       }
     }

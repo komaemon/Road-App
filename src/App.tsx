@@ -13,7 +13,7 @@ import {
   saveCurrentConfig,
 } from './utils/storage';
 
-const AUTO_HIDE_MS = 5000;
+const DEFAULT_AUTO_HIDE_MS = 20000;
 
 export default function App() {
   const [config, setConfig] = useState<RoadConfig>(() => loadSavedConfig());
@@ -27,6 +27,8 @@ export default function App() {
   const hideTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const autoHidePausedRef = useRef<boolean>(false);
+  const autoHideMsRef = useRef<number>(DEFAULT_AUTO_HIDE_MS);
+  autoHideMsRef.current = Math.max(5, Math.min(120, config.autoHideSeconds ?? 20)) * 1000;
   const wakeLock = useWakeLock();
 
   const showToast = useCallback((message: string) => {
@@ -119,7 +121,7 @@ export default function App() {
     if (autoHidePausedRef.current) return;
     hideTimerRef.current = window.setTimeout(() => {
       setPanelVisible(false);
-    }, AUTO_HIDE_MS);
+    }, autoHideMsRef.current);
   }, [clearHideTimer]);
 
   const revealPanel = useCallback(() => {
@@ -185,12 +187,18 @@ export default function App() {
           'guideOffsetX' in patch ||
           'guideOffsetY' in patch ||
           'cameraZoom' in patch ||
+          'autoHideSeconds' in patch ||
           'isPlaying' in patch)
       )
     ) {
       setActivePresetId(null);
     }
-  }, []);
+    if ('autoHideSeconds' in patch) {
+      const sec = Math.max(5, Math.min(120, Number(patch.autoHideSeconds) || 20));
+      autoHideMsRef.current = sec * 1000;
+      scheduleAutoHide();
+    }
+  }, [scheduleAutoHide]);
 
   const handleDragOffset = useCallback((dx: number, dy: number) => {
     setConfig((prev) => ({
@@ -243,7 +251,7 @@ export default function App() {
         sanitizeConfig({
           ...DEFAULT_CONFIG,
           ...found.config,
-          // Keep user's placed model-car coordinates, scale, and zoom so framing stays aligned
+          // Keep user's placed model-car coordinates, scale, zoom, and UI timer so framing stays aligned
           offsetX: prev.offsetX,
           offsetY: prev.offsetY,
           guideOffsetX: prev.guideOffsetX,
@@ -252,6 +260,7 @@ export default function App() {
           guideLength: prev.guideLength,
           guideWidth: prev.guideWidth,
           cameraZoom: prev.cameraZoom,
+          autoHideSeconds: prev.autoHideSeconds,
           isPlaying: true,
         })
       );
