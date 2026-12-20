@@ -219,8 +219,8 @@ export default function App() {
   const handleResizeGuide = useCallback((guideLength: number, guideWidth: number) => {
     setConfig((prev) => ({
       ...prev,
-      guideLength: Math.max(80, Math.min(720, Math.round(guideLength))),
-      guideWidth: Math.max(40, Math.min(360, Math.round(guideWidth))),
+      guideLength: Math.max(80, Math.min(1600, Math.round(guideLength))),
+      guideWidth: Math.max(40, Math.min(800, Math.round(guideWidth))),
     }));
   }, []);
 

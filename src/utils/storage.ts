@@ -1,4 +1,4 @@
-import { HistoryEntry, MAX_HISTORY, RoadConfig, sanitizeConfig } from '../types/road';
+import { HistoryEntry, MAX_HISTORY, RoadConfig, getLanePresetLabel, sanitizeConfig } from '../types/road';
 
 const CURRENT_KEY = 'road-display:current:v1';
 const HISTORY_KEY = 'road-display:history:v1';
@@ -69,7 +69,7 @@ export function addHistoryEntry(
 ): HistoryEntry[] {
   const now = new Date();
   const baseLabel = presetName ? `${presetName} · ` : '';
-  const defaultLabel = `${baseLabel}${config.laneCount}車線 · ${Math.round(config.speed)}px/s · ${Math.round(config.angleDeg)}°`;
+  const defaultLabel = `${baseLabel}${getLanePresetLabel(config.laneCount, config.laneDirection)} · ${Math.round(config.speed)}px/s · ${Math.round(config.angleDeg)}°`;
   const entry: HistoryEntry = {
     id: `${now.getTime()}-${Math.random().toString(36).slice(2, 7)}`,
     name: customName && customName.trim() ? customName.trim() : defaultLabel,

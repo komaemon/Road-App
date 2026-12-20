@@ -38,7 +38,7 @@ function toGuideLocal(clientX: number, clientY: number, cfg: RoadConfig): {
   const invRad = (-cfg.angleDeg * Math.PI) / 180;
   const localX = dx * Math.cos(invRad) - dy * Math.sin(invRad);
   const localY = dx * Math.sin(invRad) + dy * Math.cos(invRad);
-  const gScale = Math.max(0.5, Math.min(2.5, cfg.guideScale ?? 1));
+  const gScale = Math.max(0.5, Math.min(5.0, cfg.guideScale ?? 1));
   return {
     localX,
     localY,

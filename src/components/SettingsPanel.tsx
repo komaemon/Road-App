@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Check,
+  ChevronDown,
   Copy,
   Crosshair,
   Maximize2,
@@ -15,14 +16,24 @@ import {
 } from 'lucide-react';
 import {
   APP_VERSION,
+  AuxiliaryMarking,
   CenterLineType,
   HistoryEntry,
+  LaneArrowMode,
+  LaneDirection,
   MAX_HISTORY,
   PRESETS,
+  PedestrianDirMode,
   RoadConfig,
   ShoulderStyle,
+  SidewalkPattern,
+  SpeedLimitColor,
+  SpeedLimitMarking,
+  TrafficLightPhase,
   VergeTheme,
   WeatherMode,
+  getGuideLinkScale,
+  getLanePresetLabel,
   sanitizeConfig,
 } from '../types/road';
 import {
@@ -223,25 +234,42 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         })}
       </div>
 
-      {/* One-tap Quick Preset Strip (accessible from every tab) */}
-      <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 border-b border-white/10 shrink-0">
-        {PRESETS.map((preset) => {
-          const active = activePresetId === preset.id;
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => onApplyPreset(preset.id)}
-              className={`min-h-[28px] rounded-md px-2 text-[11px] font-medium whitespace-nowrap shrink-0 border transition-colors ${
-                active
-                  ? 'border-amber-400/75 bg-amber-500/20 text-amber-300 font-semibold'
-                  : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/12 hover:text-white'
-              }`}
-            >
-              {preset.name}
-            </button>
-          );
-        })}
+      {/* Quick Preset Dropdown (accessible from every tab) */}
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-white/10 shrink-0">
+        <label
+          htmlFor="quick-preset-select"
+          className="text-[11px] font-medium text-slate-400 whitespace-nowrap shrink-0"
+        >
+          プリセット
+        </label>
+        <div className="relative flex-1 min-w-0">
+          <select
+            id="quick-preset-select"
+            value={activePresetId ?? ''}
+            onChange={(e) => {
+              const id = e.target.value;
+              if (id) onApplyPreset(id);
+            }}
+            className="w-full min-h-[34px] appearance-none rounded-lg border border-white/14 bg-white/6 pl-2.5 pr-8 text-[12px] font-medium text-slate-100 focus:border-amber-400/80 focus:outline-none transition-colors truncate"
+          >
+            <option value="" className="bg-[#181c22] text-slate-400">
+              プリセットを選択…（カスタム）
+            </option>
+            {PRESETS.map((preset) => (
+              <option
+                key={preset.id}
+                value={preset.id}
+                className="bg-[#181c22] text-slate-100"
+              >
+                {preset.name}
+              </option>
+            ))}
+          </select>
+          <ChevronDown
+            className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+            aria-hidden="true"
+          />
+        </div>
       </div>
 
       {/* Scrollable Control Body */}
@@ -346,6 +374,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               checked={config.showGuide}
               onChange={(showGuide) => onUpdate({ showGuide })}
             />
+            <ToggleRow
+              label={`ガイド連動スケール（現在 ${getGuideLinkScale(config).toFixed(2)}x）`}
+              checked={config.guideLinkedScale}
+              onChange={(guideLinkedScale) => onUpdate({ guideLinkedScale })}
+            />
+            {config.guideLinkedScale && (
+              <p className="text-[10px] text-amber-300/80 -mt-0.5">
+                ガイドサイズに合わせて道路・標示・設備・歩行者・走行跡を自動同期します（各スライダーは微調整倍率）
+              </p>
+            )}
             {config.showGuide && (
               <>
                 <SliderNumberField
@@ -371,7 +409,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   hint="縦横比維持で一括変更"
                   value={config.guideScale}
                   min={0.5}
-                  max={2.5}
+                  max={5.0}
                   step={0.05}
                   unit="x"
                   onChange={(guideScale) => onUpdate({ guideScale })}
@@ -380,7 +418,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   label="枠の長さ（前後）"
                   value={config.guideLength}
                   min={80}
-                  max={720}
+                  max={1600}
                   step={2}
                   unit="px"
                   onChange={(guideLength) => onUpdate({ guideLength })}
@@ -389,7 +427,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   label="枠の幅（左右）"
                   value={config.guideWidth}
                   min={40}
-                  max={360}
+                  max={800}
                   step={2}
                   unit="px"
                   onChange={(guideWidth) => onUpdate({ guideWidth })}
@@ -442,17 +480,61 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
         {tab === 'road' && (
           <>
             <SectionHeader title="車線・道路構造" />
-            <SegmentedControl<1 | 2 | 3 | 4>
-              label="車線数"
-              value={config.laneCount}
-              options={[
-                { value: 1, label: '1車線' },
-                { value: 2, label: '2車線' },
-                { value: 3, label: '3車線' },
-                { value: 4, label: '4車線' },
-              ]}
-              onChange={(laneCount) => onUpdate({ laneCount })}
-            />
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-slate-300">車線構成（片側／往復）</span>
+                <span className="text-[10px] text-amber-300/85">
+                  {config.laneDirection === 'one_way' ? '一方通行' : '双方向・往復'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { count: 1, dir: 'one_way', label: '一方通行1車線' },
+                    { count: 2, dir: 'one_way', label: '一方通行2車線' },
+                    { count: 3, dir: 'one_way', label: '一方通行3車線' },
+                    { count: 2, dir: 'two_way', label: '往復1車線ずつ（計2）' },
+                    { count: 4, dir: 'two_way', label: '往復2車線ずつ（計4）' },
+                  ] as Array<{ count: 1 | 2 | 3 | 4; dir: LaneDirection; label: string }>
+                ).map((item, idx) => {
+                  const active =
+                    config.laneCount === item.count &&
+                    (item.count === 1 || item.count === 3 || item.count === 4
+                      ? true
+                      : config.laneDirection === item.dir);
+                  return (
+                    <button
+                      key={`${item.count}-${item.dir}`}
+                      type="button"
+                      onClick={() => {
+                        const patch: Partial<RoadConfig> = {
+                          laneCount: item.count,
+                          laneDirection: item.dir,
+                        };
+                        if (item.count === 1 && config.centerLineType !== 'none') {
+                          patch.centerLineType = 'none';
+                        } else if (item.count === 2 && item.dir === 'two_way' && config.centerLineType === 'none') {
+                          patch.centerLineType = 'dashed';
+                        }
+                        if (item.dir === 'one_way' && config.showNoUTurn) {
+                          patch.showNoUTurn = false;
+                        }
+                        onUpdate(patch);
+                      }}
+                      className={`min-h-[32px] rounded-md px-2 text-[10.5px] font-medium border transition-colors whitespace-nowrap ${
+                        idx === 4 ? 'col-span-2' : ''
+                      } ${
+                        active
+                          ? 'border-amber-400/75 bg-amber-500/20 text-amber-300 font-semibold'
+                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/12 hover:text-white'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <SliderNumberField
               label="道路幅"
               value={config.roadWidth}
@@ -484,8 +566,23 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               ]}
               onChange={(vergeTheme) => onUpdate({ vergeTheme })}
             />
+            {config.vergeTheme === 'sidewalk' && (
+              <p className="text-[10px] text-amber-300/80 -mt-0.5">
+                タイルパターン・サイズ・目地幅は「路面・積雪」タブで調整できます
+              </p>
+            )}
 
             <SectionHeader title="中央線・車線破線" />
+            {config.laneCount === 1 && (
+              <p className="text-[10px] text-amber-300/80 -mt-0.5">
+                一方通行1車線のため中央線・対向区分は自動的に非表示になります
+              </p>
+            )}
+            {config.laneCount === 2 && config.laneDirection === 'one_way' && (
+              <p className="text-[10px] text-amber-300/80 -mt-0.5">
+                一方通行2車線では中央線（実線・二重黄）は車線破線に自動切替されます
+              </p>
+            )}
             <SegmentedControl<CenterLineType>
               label="中央線タイプ"
               value={config.centerLineType}
@@ -564,12 +661,23 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </>
             )}
 
-            <SectionHeader title="横断歩道" />
+            <SectionHeader title="横断歩道（信号連動）" />
             <ToggleRow
               label="横断歩道を周期表示"
               checked={config.showCrosswalk}
-              onChange={(showCrosswalk) => onUpdate({ showCrosswalk })}
+              onChange={(showCrosswalk) =>
+                onUpdate(
+                  showCrosswalk
+                    ? { showCrosswalk: true, showTrafficLights: true }
+                    : { showCrosswalk: false }
+                )
+              }
             />
+            {config.showCrosswalk && (
+              <p className="text-[10px] text-slate-400 -mt-0.5">
+                信号ON時は車両赤信号で停止線手前に自動停止し、歩行者青で横断します
+              </p>
+            )}
             {config.showCrosswalk && (
               <>
                 <SliderNumberField
@@ -585,7 +693,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   label="横断帯の長さ"
                   value={config.crosswalkWidth}
                   min={80}
-                  max={360}
+                  max={600}
                   step={10}
                   unit="px"
                   onChange={(crosswalkWidth) => onUpdate({ crosswalkWidth })}
@@ -595,7 +703,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   hint="本数は自動調整"
                   value={config.crosswalkBarWidth}
                   min={8}
-                  max={60}
+                  max={120}
                   step={1}
                   unit="px"
                   onChange={(crosswalkBarWidth) => onUpdate({ crosswalkBarWidth })}
@@ -605,10 +713,209 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   hint="上下対称・中央揃え"
                   value={config.crosswalkBarGap}
                   min={6}
-                  max={60}
+                  max={120}
                   step={1}
                   unit="px"
                   onChange={(crosswalkBarGap) => onUpdate({ crosswalkBarGap })}
+                />
+              </>
+            )}
+
+            <SectionHeader title="路面標識（摩耗マスク連動）" />
+            <SliderNumberField
+              label="標識サイズ（倍率）"
+              hint="◇・速度数字・矢印・文字"
+              value={config.roadMarkingScale}
+              min={0.5}
+              max={4.0}
+              step={0.05}
+              unit="x"
+              onChange={(roadMarkingScale) => onUpdate({ roadMarkingScale })}
+            />
+            <ToggleRow
+              label="ひし形マーク (◇) を表示"
+              checked={config.showRoadDiamonds}
+              onChange={(showRoadDiamonds) => onUpdate({ showRoadDiamonds })}
+            />
+            {config.showRoadDiamonds && (
+              <>
+                <SliderNumberField
+                  label="ひし形の本数"
+                  hint="横断歩道の手前に配置"
+                  value={config.diamondCount}
+                  min={1}
+                  max={3}
+                  step={1}
+                  unit="個"
+                  onChange={(diamondCount) => onUpdate({ diamondCount })}
+                />
+                <SliderNumberField
+                  label="ひし形の間隔"
+                  value={config.diamondSpacing}
+                  min={110}
+                  max={280}
+                  step={10}
+                  unit="px"
+                  onChange={(diamondSpacing) => onUpdate({ diamondSpacing })}
+                />
+              </>
+            )}
+            <div className="space-y-1">
+              <span className="text-[11px] font-medium text-slate-300">速度制限表示</span>
+              <div className="grid grid-cols-5 gap-1">
+                {(
+                  [
+                    { value: 'none', label: 'なし' },
+                    { value: '30', label: '30' },
+                    { value: '40', label: '40' },
+                    { value: '50', label: '50' },
+                    { value: '60', label: '60' },
+                  ] as Array<{ value: SpeedLimitMarking; label: string }>
+                ).map((item) => {
+                  const active = config.speedLimitMarking === item.value;
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      onClick={() => onUpdate({ speedLimitMarking: item.value })}
+                      className={`min-h-[30px] rounded-md text-[11px] font-mono-num border transition-colors ${
+                        active
+                          ? 'border-amber-400/70 bg-amber-500/20 text-amber-300 font-semibold'
+                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/12 hover:text-white'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            {config.speedLimitMarking !== 'none' && (
+              <SegmentedControl<SpeedLimitColor>
+                label="速度制限の色"
+                value={config.speedLimitColor}
+                options={[
+                  { value: 'orange', label: 'オレンジ' },
+                  { value: 'white', label: '白' },
+                ]}
+                onChange={(speedLimitColor) => onUpdate({ speedLimitColor })}
+              />
+            )}
+            <SegmentedControl<AuxiliaryMarking>
+              label="補助・案内標示"
+              value={config.auxiliaryMarking}
+              options={[
+                { value: 'none', label: 'なし' },
+                { value: 'bus_priority', label: 'バス優先' },
+                { value: 'slow', label: '徐行' },
+              ]}
+              onChange={(auxiliaryMarking) => onUpdate({ auxiliaryMarking })}
+            />
+            <ToggleRow
+              label={
+                config.laneDirection === 'one_way'
+                  ? '転回禁止（×印）［一方通行時は自動非表示］'
+                  : '転回禁止（×印）を表示'
+              }
+              checked={config.laneDirection === 'two_way' && config.showNoUTurn}
+              onChange={(showNoUTurn) => {
+                if (config.laneDirection === 'two_way') onUpdate({ showNoUTurn });
+              }}
+            />
+            {(() => {
+              const lanesPerDir =
+                config.laneDirection === 'two_way' ? config.laneCount / 2 : config.laneCount;
+              const isSingleLanePerDir = lanesPerDir <= 1;
+              return (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-slate-300">進行方向矢印</span>
+                    {isSingleLanePerDir && (
+                      <span className="text-[10px] text-amber-300/80">1車線は直進のみ表示</span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {(
+                      [
+                        { value: 'none', label: 'なし' },
+                        { value: 'straight', label: '直進' },
+                        { value: 'left', label: '左折' },
+                        { value: 'right', label: '右折' },
+                        { value: 'mixed', label: '混在' },
+                      ] as Array<{ value: LaneArrowMode; label: string }>
+                    ).map((item) => {
+                      const disabled = isSingleLanePerDir && item.value !== 'none' && item.value !== 'straight';
+                      const active =
+                        config.laneArrowMode === item.value ||
+                        (isSingleLanePerDir &&
+                          item.value === 'straight' &&
+                          config.laneArrowMode !== 'none' &&
+                          config.laneArrowMode !== 'straight');
+                      return (
+                        <button
+                          key={item.value}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => onUpdate({ laneArrowMode: item.value })}
+                          className={`min-h-[30px] rounded-md text-[10px] font-medium border transition-colors whitespace-nowrap ${
+                            disabled
+                              ? 'border-white/5 bg-white/3 text-slate-500 cursor-not-allowed opacity-55'
+                              : active
+                              ? 'border-amber-400/70 bg-amber-500/20 text-amber-300 font-semibold'
+                              : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/12 hover:text-white'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
+            <SectionHeader title="信号機" />
+            <ToggleRow
+              label="信号機を表示"
+              checked={config.showTrafficLights}
+              onChange={(showTrafficLights) => onUpdate({ showTrafficLights })}
+            />
+            {config.showTrafficLights && (
+              <>
+                <SegmentedControl<TrafficLightPhase>
+                  label="灯火状態"
+                  value={config.trafficLightPhase}
+                  options={[
+                    { value: 'auto', label: '自動' },
+                    { value: 'green', label: '青' },
+                    { value: 'yellow', label: '黄' },
+                    { value: 'red', label: '赤' },
+                  ]}
+                  onChange={(trafficLightPhase) => onUpdate({ trafficLightPhase })}
+                />
+                <SliderNumberField
+                  label="大きさ"
+                  value={config.trafficLightSize}
+                  min={0.5}
+                  max={5.0}
+                  step={0.05}
+                  unit="x"
+                  onChange={(trafficLightSize) => onUpdate({ trafficLightSize })}
+                />
+                <ToggleRow
+                  label="歩行者用信号を表示"
+                  checked={config.showPedestrianSignals}
+                  onChange={(showPedestrianSignals) => onUpdate({ showPedestrianSignals })}
+                />
+                <SliderNumberField
+                  label="配置間隔"
+                  hint="横断歩道OFF時に使用"
+                  value={config.trafficLightInterval}
+                  min={600}
+                  max={3600}
+                  step={50}
+                  unit="px"
+                  onChange={(trafficLightInterval) => onUpdate({ trafficLightInterval })}
                 />
               </>
             )}
@@ -617,6 +924,76 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
         {tab === 'surface' && (
           <>
+            <SectionHeader title="歩道タイル（フォトリアル表現）" />
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-slate-300">タイルパターン</span>
+                {config.vergeTheme !== 'sidewalk' && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdate({ vergeTheme: 'sidewalk' })}
+                    className="text-[10px] text-amber-300 hover:text-amber-200 underline underline-offset-2"
+                  >
+                    歩道を表示
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { value: 'grid', label: '格子ブロック' },
+                    { value: 'running_bond', label: '千鳥張り' },
+                    { value: 'herringbone', label: 'ヘリンボーン' },
+                    { value: 'interlocking', label: 'インターロッキング' },
+                    { value: 'cast_concrete', label: '打ちっぱなし' },
+                  ] as Array<{ value: SidewalkPattern; label: string }>
+                ).map((item, idx) => {
+                  const active = config.sidewalkPattern === item.value;
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      onClick={() =>
+                        onUpdate({
+                          sidewalkPattern: item.value,
+                          ...(config.vergeTheme !== 'sidewalk' ? { vergeTheme: 'sidewalk' } : {}),
+                        })
+                      }
+                      className={`min-h-[30px] rounded-md px-1.5 text-[10px] font-medium border transition-colors whitespace-nowrap ${
+                        idx === 3 ? 'col-span-2' : ''
+                      } ${
+                        active
+                          ? 'border-amber-400/70 bg-amber-500/20 text-amber-300 font-semibold'
+                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/12 hover:text-white'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <SliderNumberField
+              label="タイルサイズ"
+              hint="歩道の目地間隔"
+              value={config.sidewalkTileScale}
+              min={0.2}
+              max={2.0}
+              step={0.05}
+              unit="x"
+              onChange={(sidewalkTileScale) => onUpdate({ sidewalkTileScale })}
+            />
+            <SliderNumberField
+              label="目地幅"
+              hint="溝の深さ・幅"
+              value={config.sidewalkJointWidth}
+              min={0.2}
+              max={5.0}
+              step={0.1}
+              unit="px"
+              onChange={(sidewalkJointWidth) => onUpdate({ sidewalkJointWidth })}
+            />
+
             <SectionHeader title="積雪表現（最大で全面真っ白）" />
             <SliderNumberField
               label="積雪量"
@@ -922,7 +1299,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               hint="重なり防止調整"
               value={config.roadsideOffset}
               min={0}
-              max={220}
+              max={420}
               step={2}
               unit="px"
               onChange={(roadsideOffset) => onUpdate({ roadsideOffset })}
@@ -948,10 +1325,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 />
                 <SliderNumberField
                   label="大きさ"
+                  hint="最大8.0xで路肩にかぶさる"
                   value={config.treeSize}
                   min={0.5}
-                  max={2.0}
-                  step={0.05}
+                  max={8.0}
+                  step={0.1}
                   unit="x"
                   onChange={(treeSize) => onUpdate({ treeSize })}
                 />
@@ -985,9 +1363,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
               </>
             )}
 
-            <SectionHeader title="植木・低木" />
+            <SectionHeader title="花壇・植木" />
             <ToggleRow
-              label="植木を配置"
+              label="花壇を配置"
               checked={config.showShrubs}
               onChange={(showShrubs) => onUpdate({ showShrubs })}
             />
@@ -1007,10 +1385,67 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   label="大きさ"
                   value={config.shrubSize}
                   min={0.5}
-                  max={2.0}
+                  max={6.0}
                   step={0.05}
                   unit="x"
                   onChange={(shrubSize) => onUpdate({ shrubSize })}
+                />
+                <SliderNumberField
+                  label="花の混色度合い"
+                  hint="0で緑のみ・1で満開"
+                  value={config.flowerMix}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  onChange={(flowerMix) => onUpdate({ flowerMix })}
+                />
+              </>
+            )}
+
+            <SectionHeader title="歩行者（人）" />
+            <ToggleRow
+              label="歩行者を表示"
+              checked={config.showPedestrians}
+              onChange={(showPedestrians) => onUpdate({ showPedestrians })}
+            />
+            {config.showPedestrians && (
+              <>
+                <SliderNumberField
+                  label="人数・密度"
+                  hint="雨天時は自動で傘を差す"
+                  value={config.pedestrianDensity}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  onChange={(pedestrianDensity) => onUpdate({ pedestrianDensity })}
+                />
+                <SliderNumberField
+                  label="大きさ"
+                  value={config.pedestrianSize}
+                  min={0.5}
+                  max={10.0}
+                  step={0.05}
+                  unit="x"
+                  onChange={(pedestrianSize) => onUpdate({ pedestrianSize })}
+                />
+                <SliderNumberField
+                  label="移動速度"
+                  value={config.pedestrianSpeed}
+                  min={0}
+                  max={160}
+                  step={2}
+                  unit="px/s"
+                  onChange={(pedestrianSpeed) => onUpdate({ pedestrianSpeed })}
+                />
+                <SegmentedControl<PedestrianDirMode>
+                  label="歩行の向き"
+                  value={config.pedestrianDirMode}
+                  options={[
+                    { value: 'both', label: '双方向' },
+                    { value: 'forward', label: '前方' },
+                    { value: 'backward', label: '後方' },
+                  ]}
+                  onChange={(pedestrianDirMode) => onUpdate({ pedestrianDirMode })}
                 />
               </>
             )}
@@ -1037,7 +1472,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   label="大きさ"
                   value={config.utilitySize}
                   min={0.5}
-                  max={2.0}
+                  max={5.0}
                   step={0.05}
                   unit="x"
                   onChange={(utilitySize) => onUpdate({ utilitySize })}
@@ -1136,7 +1571,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
                         )}
                       </div>
                       <div className="font-mono-num text-[11px] text-slate-400 truncate">
-                        {entry.savedAt} · {entry.config.laneCount}車線 · {Math.round(entry.config.speed)}px/s · {Math.round(entry.config.angleDeg)}° · {(entry.config.cameraZoom ?? 1).toFixed(2)}x
+                        {entry.savedAt} · {getLanePresetLabel(entry.config.laneCount, entry.config.laneDirection)} · {Math.round(entry.config.speed)}px/s · {Math.round(entry.config.angleDeg)}° · {(entry.config.cameraZoom ?? 1).toFixed(2)}x
                       </div>
                       <div className="font-mono-num text-[10px] text-slate-500 truncate">
                         積雪 {Math.round((entry.config.snowAccumulation ?? 0) * 100)}% ·{' '}
